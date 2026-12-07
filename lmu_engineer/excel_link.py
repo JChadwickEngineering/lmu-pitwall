@@ -110,6 +110,7 @@ class ExcelLink:
         r = self._next_row(ws)
         if r > LAST_ROW:
             self.error = "Laptimes sheet is full"
+            ev.status = "sheet full"
             return
         ws.Range(f"B{r}").Value = ev.stint
         if ev.time and not ev.kind:
@@ -124,6 +125,7 @@ class ExcelLink:
                 note += f", {int(ev.time // 60)}:{ev.time % 60:06.3f}"
             ws.Range(f"P{r}").Value = note
         self._driver(ev)
+        ev.row, ev.status = r, f"row {r}"
         t = f"{int(ev.time // 60)}:{ev.time % 60:06.3f}" if ev.time else "-"
         self.log.append(f"row {r}: stint {ev.stint} lap {ev.lap} {ev.kind or 'lap'} {t} "
                         f"fuel {ev.fuel if ev.fuel is None else round(ev.fuel, 1)} "

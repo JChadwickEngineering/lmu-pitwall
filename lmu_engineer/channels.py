@@ -49,7 +49,7 @@ PLOTS = [
     ("gear", "Gear", "", [("gear", "#ab4aba")], True, (-0.5, 8.5), True),
     ("steer", "Steering", "%", [("steer", "#d5dbe3")], False, (-100, 100), True),
     ("rpm", "Engine speed", "rpm", [("rpm", "#f5a524")], False, None, True),
-    ("aids", "TC / ABS / motor map", "", [("tc", "#4cc2ff"), ("abs", "#e5484d"), ("motor_map", "#f5a524")], True, None, True),
+    ("aids", "TC / ABS / motor map", "", [("tc", "#4cc2ff"), ("abs", "#e5484d"), ("motor_map", "#f5a524")], True, None, False),
     ("aids_active", "TC / ABS intervention", "", [("tc_active", "#4cc2ff"), ("abs_active", "#e5484d")], True, (-0.1, 1.2), False),
     ("tc_detail", "TC slip / cut", "", [("tc_slip", "#4cc2ff"), ("tc_cut", "#12a594")], True, None, False),
     ("fuel", "Fuel", "L", [("fuel", "#f5a524")], False, None, False),

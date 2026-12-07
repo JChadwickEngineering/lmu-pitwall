@@ -322,18 +322,25 @@ class LapRecorder:
     def ref_lap_time(self):
         return _clean_median(self.clean_laps()[-5:])
 
-    def _per_lap(self, key):
-        """Average use per clean lap over the current stint's last three laps."""
+    def per_lap(self, key):
+        """Average use per clean lap over the last three laps of the current stint.
+
+        Straight after a stop the new stint has no clean lap yet, so the previous laps are
+        used instead. Returns (value, from_current_stint).
+        """
         stint = self.laps[-1]["stint"] if self.laps else None
-        f = [x[key] for x in self.laps if x["valid"] and x[key] is not None and x[key] > 0
-             and x["stint"] == stint][-3:]
-        return sum(f) / len(f) if f else None
+        ok = [x for x in self.laps if x["valid"] and x[key] is not None and x[key] > 0]
+        cur = [x[key] for x in ok if x["stint"] == stint][-3:]
+        if cur:
+            return sum(cur) / len(cur), True
+        prev = [x[key] for x in ok][-3:]
+        return (sum(prev) / len(prev), False) if prev else (None, True)
 
     def fuel_per_lap(self):
-        return self._per_lap("fuel_used")
+        return self.per_lap("fuel_used")[0]
 
     def ve_per_lap(self):
-        return self._per_lap("ve_used")
+        return self.per_lap("ve_used")[0]
 
     def update(self, et_session: float, me: Car, own: Optional[Own]):
         if own is None:
@@ -472,6 +479,8 @@ class LapEvent:
     kind: str                # "", "IN", "OUT" or "OUT/IN"
     stint: int
     driver: str
+    row: Optional[int] = None        # Laptimes row once written to Excel
+    status: str = ""                 # "queued", "not written", "sheet full" ...
 
 
 class LineLogger:

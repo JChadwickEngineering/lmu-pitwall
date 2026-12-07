@@ -133,11 +133,11 @@ class Ring(QtWidgets.QWidget):
                 dd = (b.lap_dist - a.lap_dist) % L
                 if dd <= 0:
                     continue
-                if dd / L * 2 * math.pi * R * 0.84 < 26:      # no room for a label
+                if dd / L * 2 * math.pi * R * 0.84 < 36:      # no room for a label
                     continue
                 s = dd / L * t_ref
                 mid = a.lap_dist + dd / 2
-                text(pt(mid, R * 0.84), f"{s:.1f}", "#c9d1da", 8)
+                text(pt(mid, R * 0.84), f"{s:.1f}", "#e6ebf1", 11, bold=True)
         # tags: stacked outward when neighbours crowd each other
         levels = [R + 48, R + 80, R + 112]
         last_ang = [-9.0] * len(levels)

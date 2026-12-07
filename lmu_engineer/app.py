@@ -180,6 +180,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.tracker.use_fuel = bool(v)
 
     # ------------------------------------------------------------------ telemetry tab
+    AXIS_W = 46
+
     def _build_telemetry(self):
         w = QtWidgets.QWidget()
         lay = QtWidgets.QHBoxLayout(w)
@@ -262,27 +264,48 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self._plot_sig = sig
         self.gl.clear()
+        self.gl.ci.layout.setSpacing(2)
+        self.gl.ci.setContentsMargins(2, 2, 2, 2)
         self.curves, self.ref_curves, self.cursors = {}, {}, []
         self.plots = []
-        first = None
-        rows = [("delta", "Delta to reference (+ is slower)", "s", [("delta", "#ffd60a")], False, None)] + vis
+        # thin strip on top holding the corner numbers, so they never sit on a trace
+        strip = self.gl.addPlot(row=0, col=0)
+        strip.setMenuEnabled(False)
+        strip.setMouseEnabled(x=True, y=False)
+        strip.hideAxis("bottom")
+        strip.getAxis("left").setStyle(showValues=False)
+        strip.getAxis("left").setPen(pg.mkPen(None))
+        strip.getAxis("left").setWidth(self.AXIS_W)
+        strip.setYRange(0, 1, padding=0)
+        strip.setMaximumHeight(22)
+        self.corner_strip = strip
+        rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "#ffd60a")], False, None)] + vis
+        tall = {"delta": 3, "speed": 3, "pedals": 2}
         for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
-            p = self.gl.addPlot(row=i, col=0)
-            p.setTitle(title, size="9pt")
-            p.setLabel("left", unit)
+            p = self.gl.addPlot(row=i + 1, col=0)
+            names = "".join(f"&nbsp;&nbsp;<span style='color:{col}'>{channels.CHANNELS[k][0]}</span>"
+                            for k, col in chans) if len(chans) > 1 else ""
+            p.setTitle(f"<span style='color:{DIM}'>{title}" + (f" ({unit})" if unit else "") + f"</span>{names}",
+                       size="9pt", justify="left")
             p.showGrid(x=True, y=True, alpha=0.15)
             p.setMenuEnabled(False)
-            p.getAxis("left").setWidth(52)
-            if first is None:
-                first = p
-            else:
-                p.setXLink(first)
+            ax = p.getAxis("left")
+            ax.setWidth(self.AXIS_W)
+            ax.enableAutoSIPrefix(False)
+            p.getAxis("bottom").enableAutoSIPrefix(False)
+            p.setXLink(strip)
             if yr:
                 p.setYRange(*yr)
             if i == len(rows) - 1:
                 p.setLabel("bottom", "lap distance (m)")
+            else:                                  # one shared distance scale, at the bottom
+                p.getAxis("bottom").setStyle(showValues=False)
+                p.getAxis("bottom").setHeight(4)
+            self.gl.ci.layout.setRowStretchFactor(i + 1, tall.get(pid, 1) * 10)
             if pid == "delta":
                 p.addLine(y=0, pen=pg.mkPen("#7d8794", style=QtCore.Qt.DashLine))
+                p.enableAutoRange(axis="y", enable=False)
+                p.setYRange(-1, 1)
             for k, col in chans:
                 self.curves[k] = p.plot(pen=pg.mkPen(col, width=2), stepMode=None)
                 if k != "delta":
@@ -293,7 +316,10 @@ class MainWindow(QtWidgets.QMainWindow):
             p.addItem(cur)
             self.cursors.append(cur)
             self.plots.append(p)
-        self.delta_plot = first
+        self.gl.ci.layout.setRowStretchFactor(0, 0)
+        self.delta_plot = self.plots[0]
+        strip.setXRange(0, self.laps.L, padding=0.005)
+        self._xr = None
         self._corner_items = []
         self._draw_corners()
 
@@ -308,10 +334,10 @@ class MainWindow(QtWidgets.QMainWindow):
                 ln = pg.InfiniteLine(pos=d, angle=90, pen=pg.mkPen((90, 100, 115, 90), width=1))
                 p.addItem(ln)
                 self._corner_items.append((p, ln))
-            t = pg.TextItem(lab, color="#9aa4b0", anchor=(0.5, 0))
-            t.setPos(d, 0)
-            self.delta_plot.addItem(t)
-            self._corner_items.append((self.delta_plot, t))
+            t = pg.TextItem(lab, color="#c9d1da", anchor=(0.5, 0.5))
+            t.setPos(d, 0.5)
+            self.corner_strip.addItem(t)
+            self._corner_items.append((self.corner_strip, t))
         self._corner_sig = len(self.trackm.corners)
 
     # ------------------------------------------------------------------ pit tab
@@ -395,6 +421,7 @@ class MainWindow(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         self.book_combo = QtWidgets.QComboBox()
         self.book_combo.setMinimumWidth(520)
+        self.book_combo.setPlaceholderText("Open the stint planner in Excel, then Refresh")
         row.addWidget(self.book_combo, 1)
         b = QtWidgets.QPushButton("Refresh")
         b.clicked.connect(self._books)
@@ -405,10 +432,53 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addLayout(row)
         lay.addWidget(self._check("excel_live", "Write laps live while connected"))
         self.xl_status = QtWidgets.QLabel("Not connected")
+        self.xl_status.setStyleSheet("font-size:14px; padding:4px 0;")
         lay.addWidget(self.xl_status)
+        self.events = []
+        self.ev_table = QtWidgets.QTableWidget(0, len(self.EV_COLS))
+        self.ev_table.setHorizontalHeaderLabels(self.EV_COLS)
+        self.ev_table.verticalHeader().hide()
+        self.ev_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+        self.ev_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.ev_table, 1)
+        lab = QtWidgets.QLabel("Excel messages")
+        lab.setStyleSheet(f"color:{DIM};")
+        lay.addWidget(lab)
         self.xl_log = QtWidgets.QListWidget()
-        lay.addWidget(self.xl_log, 1)
+        self.xl_log.setMaximumHeight(110)
+        lay.addWidget(self.xl_log)
         return w
+
+    EV_COLS = ["Lap", "Stint", "Type", "Lap time", "Fuel (L)", "VE (%)", "Driver", "Excel"]
+
+    def _add_event(self, ev):
+        live = self.excel.connected and self.s["excel_live"]
+        ev.status = "queued" if live else "not written"
+        if live:
+            self.excel.push(ev)
+        self.events.append(ev)
+        t = self.ev_table
+        t.insertRow(0)                     # newest on top
+        vals = [str(ev.lap), str(ev.stint), ev.kind or "lap", fmt_time(ev.time) if ev.time else "-",
+                fnum(ev.fuel), fnum(ev.ve), ev.driver, ev.status]
+        col = "#f5a524" if ev.kind else FG
+        for j, v in enumerate(vals):
+            it = QtWidgets.QTableWidgetItem(v)
+            it.setForeground(QtGui.QColor(col))
+            t.setItem(0, j, it)
+
+    def _refresh_events(self):
+        n = len(self.events)
+        for i, ev in enumerate(self.events):
+            it = self.ev_table.item(n - 1 - i, len(self.EV_COLS) - 1)
+            if it is not None and it.text() != ev.status:
+                it.setText(ev.status)
+                it.setForeground(QtGui.QColor("#30a46c" if ev.row else ("#e5484d" if ev.status != "queued" else "#f5a524")))
+        written = sum(1 for e in self.events if e.row)
+        head = f"Connected to {self.excel.name}" if self.excel.connected else "Not connected"
+        self.xl_status.setText(f"{head}   |   {n} laps logged, {written} written"
+                               + (f", {len(self.excel.queue)} queued" if self.excel.queue else "")
+                               + (f"   |   {self.excel.error}" if self.excel.error else ""))
 
     def _books(self):
         cur = self.book_combo.currentText() or self.s.get("excel_book", "")
@@ -418,7 +488,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if cur in books:
             self.book_combo.setCurrentText(cur)
         if not books:
-            self.xl_status.setText("No open workbook with Stints and Laptimes sheets found. Open the planner in Excel, then Refresh.")
+            self.book_combo.setPlaceholderText("No planner open: open it in Excel, then Refresh")
+            self.xl_log.addItem("No open workbook with Stints and Laptimes sheets found. Open the planner in Excel, then Refresh.")
 
     def _connect_book(self):
         if self.excel.connected:
@@ -432,7 +503,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.conn_btn.setText("Disconnect")
             self.xl_status.setText(f"Connected to {self.excel.name}")
         else:
-            self.xl_status.setText(self.excel.error or "Pick a workbook first")
+            self.xl_log.addItem(self.excel.error or "Pick a workbook first")
 
     # ================================================================== data loop
     def colour(self, klass):
@@ -490,12 +561,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.health.update(own.et, own.ch, me.speed > 8 and not me.in_lane)
             self.laps.update(snap.session.et, me, own)
             for ev in self.line.update(time.time(), me, own):
-                if self.excel.connected and self.s["excel_live"]:
-                    self.excel.push(ev)
-                self.xl_log.addItem(f"lap {ev.lap}  stint {ev.stint}  {ev.kind or 'lap'}  {fmt_time(ev.time)}  "
-                                    f"fuel {fnum(ev.fuel)}  VE {fnum(ev.ve)}  {ev.driver}"
-                                    + ("" if self.excel.connected and self.s["excel_live"] else "  (not written)"))
-                self.xl_log.scrollToBottom()
+                self._add_event(ev)
             if self.s["log"] and own.source == "telemetry" and self.tick % 3 == 0:
                 self._log(snap, me, own)
         self.own = own
@@ -509,12 +575,10 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.tick % 30 == 0:
             self._update_combo(snap)
             self.excel.flush()
-            if self.excel.connected or self.excel.error:
-                self.xl_status.setText((f"Connected to {self.excel.name}" if self.excel.connected else "Not connected")
-                                       + (f"   {self.excel.error}" if self.excel.error else "")
-                                       + (f"   {len(self.excel.queue)} queued" if self.excel.queue else ""))
+            self._refresh_events()
             while self.excel.log:
-                self.xl_log.addItem("Excel: " + self.excel.log.popleft())
+                self.xl_log.addItem(self.excel.log.popleft())
+                self.xl_log.scrollToBottom()
         if self.tick % 150 == 0 and len(self.trackm.corners) != getattr(self, "_corner_sig", -1):
             self._draw_corners()
 
@@ -610,8 +674,18 @@ class MainWindow(QtWidgets.QMainWindow):
             self.laps.load_reference(REFDIR, *self._car_key(me))
         self._rebuild_plots()
         lr = self.laps
+        if getattr(self, "_xr", None) != (lr.L, self._plot_sig):
+            self._xr = (lr.L, self._plot_sig)      # whole lap in view, whatever the track length
+            self.corner_strip.setXRange(0, lr.L, padding=0.005)
         if lr.cd:
             self.curves["delta"].setData(lr.cd, lr.cdl)
+            # robust range: ignore the odd spike as the lap starts, keep zero in view
+            a = np.array(lr.cdl, float)
+            a = a[np.isfinite(a)]
+            if len(a) > 10:
+                lo, hi = np.percentile(a, [2, 98])
+                span = max(hi - lo, 0.2)
+                self.delta_plot.setYRange(min(lo, 0) - 0.15 * span, max(hi, 0) + 0.15 * span, padding=0)
             for k, crv in self.curves.items():
                 if k != "delta" and k in lr.cch:
                     crv.setData(lr.cd, lr.cch[k], connect="finite")
@@ -646,20 +720,29 @@ class MainWindow(QtWidgets.QMainWindow):
         line(f"{me.code} {me.driver[:22]}")
         line(f"Lap {me.laps + 1:<4} stint {lr.laps[-1]['stint'] if lr.laps else me.n_stops + 1}  "
              f"last {fmt_time(me.last_lap if me.last_lap > 0 else None)}")
-        line(f"Best {fmt_time(best['time'] if best else None)}  ")
+        if best:
+            line(f"Best {fmt_time(best['time'])}")
+        else:
+            cb = lr.best_for(None)
+            line("Best -" + (f"   car {fmt_time(cb['time'])} {sources.driver_code(cb['driver'])}" if cb else ""))
         rows.append(f"Delta&nbsp;<span style='color:{dcol}; font-weight:bold'>{fnum(dl, '{:+.2f}')}</span>")
         if o.source != "telemetry":
             head("REDUCED VIEW: no telemetry for this car")
             line(f"Fuel (game fraction) {fnum(me.fuel_frac * 100 if me.fuel_frac is not None else None, '{:.0f}')}%")
             self.num.setText("<br>".join(rows))
             return
-        fpl, vpl = lr.fuel_per_lap(), lr.ve_per_lap()
+        (fpl, fcur), (vpl, vcur) = lr.per_lap("fuel_used"), lr.per_lap("ve_used")
+        prev = f"<span style='color:{DIM}'>&nbsp;prev&nbsp;stint</span>"
         head("FUEL AND ENERGY")
         line(f"Fuel {fnum(o.fuel, '{:6.1f}')} / {fnum(o.fuel_cap, '{:.0f}')} L")
         line(f"     {fnum(fpl, '{:5.2f}')} L/lap   {fnum(o.fuel / fpl if (fpl and o.fuel) else None, '{:4.1f}')} laps")
+        if not fcur:
+            rows[-1] += prev
         if o.ve is not None and self.health.alive("ve"):
             line(f"VE   {fnum(o.ve, '{:6.1f}')} %")
             line(f"     {fnum(vpl, '{:5.2f}')} %/lap   {fnum(o.ve / vpl if vpl else None, '{:4.1f}')} laps")
+            if not vcur:
+                rows[-1] += prev
         if self.health.alive("soc"):
             line(f"SoC  {fnum(o.soc, '{:6.1f}')} %")
         alive = self.health.alive
