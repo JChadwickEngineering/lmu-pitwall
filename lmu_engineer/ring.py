@@ -100,12 +100,15 @@ class Ring(QtWidgets.QWidget):
         # pit lane points
         if st.get("pit_entry") is not None:
             tick(st["pit_entry"], R - 10, R + 10, "#f5a524", 3)
+        # marker labels are drawn after the cars (on top), and car tags keep out of their way
+        markers = []                                   # (lap distance, text, colour, bold)
         if st.get("pit_exit") is not None:
             tick(st["pit_exit"], R - 10, R + 10, "#30a46c", 3)
-            text(pt(st["pit_exit"], R + 62), "PIT OUT", "#30a46c", 8, box="#30a46c")
+            markers.append((st["pit_exit"], "PIT OUT", "#30a46c", False))
         if st.get("last_call") is not None:
             tick(st["last_call"], R - 14, R + 14, "#e5484d", 3)
-            text(pt(st["last_call"], R + 64), "LAST CALL", "#e5484d", 8, bold=True, box="#e5484d")
+            markers.append((st["last_call"], "LAST CALL", "#e5484d", True))
+        MARK_R = R + 64
 
         me, rj, t_ref = st["me"], st["rj"], st["t_ref"]
         # traffic window around the ghost and the +/- marker ticks
@@ -230,13 +233,15 @@ class Ring(QtWidgets.QWidget):
             d_tag = c.lap_dist if not c.in_lane else \
                 (math.atan2(q.x() - cx, cy - q.y()) % (2 * math.pi)) / (2 * math.pi) * L
             a = ang(d_tag)
-            lvl = 0
-            for i in range(len(levels)):
-                if abs(a - last_ang[i]) * levels[i] > 46:
-                    lvl = i
-                    break
-            else:
-                lvl = min(range(len(levels)), key=lambda i: last_ang[i])
+
+            def blocked(i):
+                """Tag levels 0 and 1 share their band with the marker labels (LAST CALL, PIT OUT)."""
+                return i < 2 and any(abs((a - ang(md) + math.pi) % (2 * math.pi) - math.pi) * MARK_R < 62
+                                     for md, *_ in markers)
+            ok = [i for i in range(len(levels)) if not blocked(i)]
+            lvl = next((i for i in ok if abs(a - last_ang[i]) * levels[i] > 46), None)
+            if lvl is None:
+                lvl = min(ok, key=lambda i: last_ang[i])
             last_ang[lvl] = a
             tq = pt(d_tag, levels[lvl])
             p.setPen(QtGui.QPen(QtGui.QColor(colour(c.klass)), 1))
@@ -256,6 +261,10 @@ class Ring(QtWidgets.QWidget):
                 tip += "\nin pit box (stationary)" if in_box else "\nin pit lane"
             self._pts.append((q, tip))
             self._pts.append((tq, tip))
+
+        # marker labels on top of everything round the ring, on a solid background
+        for md, s, mcol, bold in markers:
+            text(pt(md, MARK_R), s, mcol, 8, bold, box=mcol, fill=BG)
 
         # radial lines and the ghost
         p.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2))
