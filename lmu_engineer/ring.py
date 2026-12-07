@@ -270,7 +270,9 @@ class Ring(QtWidgets.QWidget):
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 3, QtCore.Qt.DashLine))
         p.drawEllipse(pt(g, R), 12, 12)
-        text(pt(g, R * 0.72 + 18), "REJOIN", GHOST, 8, True)
+        # over the pit lane the label moves inside the dashed ring, clear of the lane and its slants
+        near_lane = lane_known and ((g - d0 + 0.03 * L) % L < draw_span + 0.06 * L)
+        text(pt(g, R * 0.72 - 16 if near_lane else R * 0.72 + 18), "REJOIN", GHOST, 8, True)
 
         # centre: stop loss and the position change
         in_stop = st.get("in_stop", False)
