@@ -139,7 +139,7 @@ class Ring(QtWidgets.QWidget):
         span = (px - pe) % L if lane_known else 0.0
         draw_span = max(span, self.LANE_MIN * L)
         d0 = pe + span / 2 - draw_span / 2 if lane_known else 0.0   # start of the drawn inner lane
-        lane_open = any(c.in_lane for c in cars)
+        lane_open = True                               # the pit lane is always on the ring
         FIN, FOUT = 0.12, 0.88                         # share of the lane spent dropping in / climbing out
 
         def lane_pos(d):
@@ -177,7 +177,7 @@ class Ring(QtWidgets.QWidget):
                 text(pt(d0 + draw_span / 2, Rl - 24), "PIT LANE", "#f5a524", 9, True)
                 text(pt(pe, R - 22), "IN", "#f5a524", 8, True)
                 text(pt(px, R - 22), "OUT", "#30a46c", 8, True)
-            else:
+            elif any(c.in_lane for c in cars):         # not learned yet: placeholder only while needed
                 amber.setAlpha(200)
                 p.setPen(QtGui.QPen(amber, 2, QtCore.Qt.DashLine))
                 p.setBrush(QtCore.Qt.NoBrush)
