@@ -208,14 +208,17 @@ class Rejoin:
 
 def predict_rejoin(me: Car, cars: List[Car], L: float, t_ref: float, p: float,
                    tracker: Optional[StintTracker] = None, assume_due: bool = False,
-                   et: float = 0.0, window: float = 12.0) -> Rejoin:
+                   et: float = 0.0, window: float = 12.0, p_full: Optional[float] = None) -> Rejoin:
     """Where do I rejoin, in class order and on track, if I stop at my next pit entry.
 
     p is the total time lost to a stop in seconds. Progress is laps completed plus
     fraction of lap; time gaps use the reference lap time t_ref, which is good over a
     minute or so and degrades with pace differences. With assume_due, rivals whose
     estimated stop falls before I rejoin lose the share of p they will have spent by then.
+    When I am already in the pit lane, p is only what is left of my stop and p_full is the
+    whole stop, which is what rivals' stops cost them.
     """
+    pf = p if p_full is None else p_full
     def prog(c):
         return c.laps + min(max(c.lap_dist, 0.0), L) / L
 
@@ -223,7 +226,8 @@ def predict_rejoin(me: Car, cars: List[Car], L: float, t_ref: float, p: float,
     mine_now = prog(me)
     mine_after = mine_now - p / lap_s
     pit_d = me.pit_lap_dist if me.pit_lap_dist > 0 else 0.95 * L
-    t_enter = ((pit_d - me.lap_dist) % L) / L * lap_s
+    # already in the pit lane: the stop has started, p is what is left of it
+    t_enter = 0.0 if me.in_lane else ((pit_d - me.lap_dist) % L) / L * lap_s
     horizon = t_enter + p + 0.1 * lap_s          # until I am back on track
     rows = []
     for c in cars:
@@ -233,8 +237,8 @@ def predict_rejoin(me: Car, cars: List[Car], L: float, t_ref: float, p: float,
         if c.in_lane:
             flags = "P"
             if assume_due:
-                lost = tracker.pit_loss_so_far(c, et, L, lap_s) if tracker else 0.5 * p
-                pen = max(0.0, p - lost)
+                lost = tracker.pit_loss_so_far(c, et, L, lap_s) if tracker else 0.5 * pf
+                pen = max(0.0, pf - lost)
         elif tracker is not None:
             w = tracker.window(c, L)
             if w is not None:
@@ -242,7 +246,7 @@ def predict_rejoin(me: Car, cars: List[Car], L: float, t_ref: float, p: float,
                 if eta < horizon:
                     flags = "D"
                     if assume_due:
-                        pen = p * min(1.0, (horizon - eta) / p)
+                        pen = pf * min(1.0, (horizon - eta) / pf)
                 elif w[1] <= 1.5:
                     flags = "d"
         pc = prog(c) - pen / lap_s

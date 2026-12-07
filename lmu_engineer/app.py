@@ -837,8 +837,16 @@ class MainWindow(QtWidgets.QMainWindow):
         L = snap.session.track_len
         t_ref = self._t_ref(me)
         P = self._pit_loss(me.klass)
-        rj = analysis.predict_rejoin(me, snap.cars, L, t_ref, P, self.tracker, self.s["assume_due"],
-                                     snap.session.et, self.s["window"])
+        in_stop = me.in_lane
+        if in_stop:
+            # the stop is under way: only the part of the loss still to come counts, so the
+            # rejoin point closes in on the car through the lane and the box
+            spent = self.tracker.pit_loss_so_far(me, snap.session.et, L, t_ref)
+            P_left = max(0.0, P - spent)
+        else:
+            spent, P_left = 0.0, P
+        rj = analysis.predict_rejoin(me, snap.cars, L, t_ref, P_left, self.tracker, self.s["assume_due"],
+                                     snap.session.et, self.s["window"], p_full=P)
         pe = tm.pit_entry()
         if pe is None and me.pit_lap_dist > 0:
             pe = None
@@ -847,16 +855,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ring.set_state(L=L, me=me, rj=rj, t_ref=t_ref, cars=snap.cars, colour=self.colour, team_ids=team,
                             all_classes=self.s["ring_all"], window=self.s["window"], marker_s=self.s["marker_s"],
                             sectors=tm.sectors(), corners=tm.corners, pit_entry=pe, pit_exit=tm.pit_exit(),
-                            last_call=last_call)
+                            last_call=None if in_stop else last_call, in_stop=in_stop)
         d = rj.lost
-        to_call = None
-        if last_call is not None:
-            to_call = ((last_call - me.lap_dist) % L) / L * t_ref
-        self.headline.setText(
-            f"<b>#{me.number} {me.driver}</b>: box this lap and rejoin <b>P{rj.place_class_after}</b> in class "
-            f"({'no change' if d == 0 else f'{d:+d}'}), P{rj.place_overall_after} overall. "
-            f"Stop loss {P:.1f} s, ref lap {fmt_time(t_ref)}"
-            + (f", last call in {to_call:.0f} s" if to_call is not None else ""))
+        if in_stop:
+            self.headline.setText(
+                f"<b>#{me.number} {me.driver}</b>: <span style='color:#f5a524'><b>IN PIT</b></span>, "
+                f"rejoins <b>P{rj.place_class_after}</b> in class, P{rj.place_overall_after} overall. "
+                f"{P_left:.1f} s of the {P:.1f} s stop still to come ({spent:.1f} s lost so far)")
+        else:
+            to_call = ((last_call - me.lap_dist) % L) / L * t_ref if last_call is not None else None
+            self.headline.setText(
+                f"<b>#{me.number} {me.driver}</b>: box this lap and rejoin <b>P{rj.place_class_after}</b> in class "
+                f"({'no change' if d == 0 else f'{d:+d}'}), P{rj.place_overall_after} overall. "
+                f"Stop loss {P:.1f} s, ref lap {fmt_time(t_ref)}"
+                + (f", last call in {to_call:.0f} s" if to_call is not None else ""))
         rows = [r for r in rj.all_rows if self.s["other_classes"] or r[0].klass == me.klass]
         rows = sorted(rows, key=lambda r: -r[1])
         # everything inside the window, and always the nearest four either side

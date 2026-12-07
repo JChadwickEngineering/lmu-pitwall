@@ -8,6 +8,8 @@ GHOST = "#ffd60a"
 
 
 class Ring(QtWidgets.QWidget):
+    LANE_MIN = 1 / 6          # smallest share of the ring the drawn pit lane covers
+
     def __init__(self):
         super().__init__()
         self.setMinimumSize(520, 520)
@@ -128,47 +130,61 @@ class Ring(QtWidgets.QWidget):
         vis = sorted(vis, key=lambda c: c.lap_dist % L)
 
         # pit lane: an inner lane from pit entry to pit exit, drawn while any car is in it
-        Rl = R * 0.87
+        # The lane is schematic: pit lanes are a few percent of a lap, too short to read at true
+        # scale, so it is drawn over at least LANE_MIN of the ring around its true middle. Entry
+        # and exit stay at their true points on the ring; cars sit by how far along the lane they are.
+        Rl = R * 0.80
         pe, px = st.get("pit_entry"), st.get("pit_exit")
         lane_known = pe is not None and px is not None and 0 < (px - pe) % L < 0.5 * L
         span = (px - pe) % L if lane_known else 0.0
-        drop = 0.2 * span                              # length of the slanted drop in and climb out
+        draw_span = max(span, self.LANE_MIN * L)
+        d0 = pe + span / 2 - draw_span / 2 if lane_known else 0.0   # start of the drawn inner lane
         lane_open = any(c.in_lane for c in cars)
+        FIN, FOUT = 0.12, 0.88                         # share of the lane spent dropping in / climbing out
 
         def lane_pos(d):
-            """Point on the pit lane for a car at lap distance d (held to the learned lane)."""
+            """Point on the drawn pit lane for a car at lap distance d."""
             if not lane_known:
                 return pt(d, Rl)
             off = (d - pe) % L
             if off > span:                             # outside the learned lane: snap to the nearer end
                 off = span if off - span < (L - off) else 0.0
-            if off < drop:                             # dropping in from the track
-                r = R + (Rl - R) * off / drop
-            elif off > span - drop:                    # climbing back out to the track
-                r = R + (Rl - R) * (span - off) / drop
+            f = off / span
+            if f < FIN:                                # dropping in from the track
+                a, b, u = pt(pe, R), pt(d0, Rl), f / FIN
+            elif f > FOUT:                             # climbing back out to the track
+                a, b, u = pt(d0 + draw_span, Rl), pt(px, R), (f - FOUT) / (1 - FOUT)
             else:
-                r = Rl
-            return pt(pe + off, r)
+                return pt(d0 + draw_span * (f - FIN) / (FOUT - FIN), Rl)
+            return QtCore.QPointF(a.x() + (b.x() - a.x()) * u, a.y() + (b.y() - a.y()) * u)
+
+        def in_drawn_lane(d):
+            return lane_open and lane_known and ((d - d0) % L < draw_span or (d - pe) % L < span)
 
         if lane_open:
             amber = QtGui.QColor("#f5a524")
-            amber.setAlpha(200)
             if lane_known:
                 path = QtGui.QPainterPath(pt(pe, R))
-                n = max(12, int(span / L * 360))
-                for i in range(1, n + 1):
-                    path.lineTo(lane_pos(pe + span * i / n))
+                for i in range(0, 61):
+                    path.lineTo(pt(d0 + draw_span * i / 60, Rl))
+                path.lineTo(pt(px, R))
+                # dark casing under the lane so it stands apart from the ring
                 p.setBrush(QtCore.Qt.NoBrush)
-                p.setPen(QtGui.QPen(amber, 5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                p.setPen(QtGui.QPen(QtGui.QColor("#3a2c10"), 16, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
                 p.drawPath(path)
-                text(pt(pe + span / 2, Rl - 18), "PIT LANE", "#f5a524", 8, True)
+                p.setPen(QtGui.QPen(amber, 3, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                p.drawPath(path)
+                text(pt(d0 + draw_span / 2, Rl - 24), "PIT LANE", "#f5a524", 9, True)
+                text(pt(pe, R - 22), "IN", "#f5a524", 8, True)
+                text(pt(px, R - 22), "OUT", "#30a46c", 8, True)
             else:
+                amber.setAlpha(200)
                 p.setPen(QtGui.QPen(amber, 2, QtCore.Qt.DashLine))
                 p.setBrush(QtCore.Qt.NoBrush)
                 p.drawEllipse(QtCore.QPointF(cx, cy), Rl, Rl)
                 text(QtCore.QPointF(cx, cy - Rl + 18), "PIT LANE (entry/exit not learned yet)", "#f5a524", 8)
 
-        if not (lane_open and lane_known and (0 - pe) % L < span):
+        if not in_drawn_lane(0.0):
             text(pt(0, R * 0.79), "CL", DIM, 8)           # hidden while the drawn pit lane crosses the line
 
         on_track = [c for c in vis if not c.in_lane]
@@ -182,7 +198,7 @@ class Ring(QtWidgets.QWidget):
                     continue
                 s = dd / L * t_ref
                 mid = a.lap_dist + dd / 2
-                if lane_open and lane_known and (mid - pe) % L < span:
+                if in_drawn_lane(mid):
                     continue                           # that space is the pit lane's while it is drawn
                 text(pt(mid, R * 0.84), f"{s:.1f}", "#e6ebf1", 11, bold=True)
         # tags: stacked outward when neighbours crowd each other
@@ -210,7 +226,10 @@ class Ring(QtWidgets.QWidget):
                 p.setBrush(col)
                 p.setPen(QtGui.QPen(edge, 2))
             p.drawEllipse(q, rad, rad)
-            a = ang(c.lap_dist)
+            # tag direction: where the dot is drawn (cars in the lane sit on the schematic lane)
+            d_tag = c.lap_dist if not c.in_lane else \
+                (math.atan2(q.x() - cx, cy - q.y()) % (2 * math.pi)) / (2 * math.pi) * L
+            a = ang(d_tag)
             lvl = 0
             for i in range(len(levels)):
                 if abs(a - last_ang[i]) * levels[i] > 46:
@@ -219,9 +238,9 @@ class Ring(QtWidgets.QWidget):
             else:
                 lvl = min(range(len(levels)), key=lambda i: last_ang[i])
             last_ang[lvl] = a
-            tq = pt(c.lap_dist, levels[lvl])
+            tq = pt(d_tag, levels[lvl])
             p.setPen(QtGui.QPen(QtGui.QColor(colour(c.klass)), 1))
-            p.drawLine(pt(c.lap_dist, R + rad) if not c.in_lane else q, pt(c.lap_dist, levels[lvl] - 10))
+            p.drawLine(pt(d_tag, R + rad) if not c.in_lane else q, pt(d_tag, levels[lvl] - 10))
             label = c.number or str(c.id)
             if mine:
                 text(tq, label, "#0b0e12", 10, True, fill=GHOST, wbox=44)
@@ -240,7 +259,12 @@ class Ring(QtWidgets.QWidget):
 
         # radial lines and the ghost
         p.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2))
-        p.drawLine(pt(me.lap_dist, R * 0.42), pt(me.lap_dist, (Rl if me.in_lane else R) - 10))
+        if me.in_lane:
+            mq = lane_pos(me.lap_dist)
+            dm = (math.atan2(mq.x() - cx, cy - mq.y()) % (2 * math.pi)) / (2 * math.pi) * L
+            p.drawLine(pt(dm, R * 0.42), pt(dm, Rl - 12))
+        else:
+            p.drawLine(pt(me.lap_dist, R * 0.42), pt(me.lap_dist, R - 10))
         p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 2, QtCore.Qt.DashLine))
         p.drawLine(pt(g, R * 0.42), pt(g, R - 12))
         p.setBrush(QtCore.Qt.NoBrush)
@@ -249,8 +273,10 @@ class Ring(QtWidgets.QWidget):
         text(pt(g, R * 0.72 + 18), "REJOIN", GHOST, 8, True)
 
         # centre: stop loss and the position change
-        text(QtCore.QPointF(cx, cy - 34), f"{rj.p_seconds:.1f}", FG, 30, True)
-        text(QtCore.QPointF(cx, cy - 2), "stop loss (s)", DIM, 8)
+        in_stop = st.get("in_stop", False)
+        text(QtCore.QPointF(cx, cy - 34), f"{rj.p_seconds:.1f}", "#f5a524" if in_stop else FG, 30, True)
+        text(QtCore.QPointF(cx, cy - 2), "IN PIT: loss still to come (s)" if in_stop else "stop loss (s)",
+             "#f5a524" if in_stop else DIM, 8, in_stop)
         d = rj.lost
         col = "#30a46c" if d <= 0 else ("#f5a524" if d <= 2 else "#e5484d")
         text(QtCore.QPointF(cx, cy + 28), f"P{rj.place_class_now}  ->  P{rj.place_class_after}", col, 18, True)
