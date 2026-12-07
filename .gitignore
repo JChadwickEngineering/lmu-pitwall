@@ -1,0 +1,9 @@
+﻿.venv/
+__pycache__/
+*.pyc
+lmu_engineer/settings.json
+lmu_engineer/logs/
+lmu_engineer/captures/
+lmu_engineer/refs/
+lmu_engineer/shots/
+lmu_engineer/shots_dead/

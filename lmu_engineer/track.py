@@ -1,0 +1,179 @@
+"""Track model learned from the field: outline, corners, sector lines and pit lane points.
+
+Everything comes from scoring data for every car (world position, lap distance, sector,
+pit state), so it builds up within a lap or two of joining a session and is saved per
+track. Corner numbers can be corrected once per track in tracks/<track>.json; the file is
+created from the detected corners and the labels in it are used from then on.
+"""
+import json
+import os
+from statistics import median
+
+import numpy as np
+
+BINS = 1100
+
+
+class TrackModel:
+    def __init__(self, folder):
+        self.folder = folder
+        self.name = None
+        self.L = 1.0
+        self._clear()
+
+    def _clear(self):
+        self.sx = np.zeros(BINS)
+        self.sz = np.zeros(BINS)
+        self.n = np.zeros(BINS)
+        self.sector_marks = {1: [], 2: []}     # lap distance where S1 and S2 end
+        self.pit_entry_marks, self.pit_exit_marks = [], []
+        self._prev = {}
+        self.corners = []                      # [(lap distance, label)]
+        self.corners_from_file = False
+        self._dirty = 0
+        self._last_detect = 0
+
+    # -- persistence
+    def _path(self):
+        safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in self.name).strip()
+        return os.path.join(self.folder, f"{safe}.json")
+
+    def load(self, name, L):
+        self.name, self.L = name, L or 1.0
+        self._clear()
+        try:
+            with open(self._path()) as f:
+                j = json.load(f)
+        except Exception:
+            return
+        if abs(j.get("track_len", L) - L) > 5:
+            return                             # different layout under the same name
+        self.sector_marks = {1: j.get("s1", []), 2: j.get("s2", [])}
+        self.pit_entry_marks = j.get("pit_entry", [])
+        self.pit_exit_marks = j.get("pit_exit", [])
+        if j.get("x") and len(j["x"]) == BINS:
+            self.sx, self.sz = np.array(j["x"], float), np.array(j["z"], float)
+            self.n = np.ones(BINS) * np.array(j.get("valid", [1] * BINS), float)
+        turns = j.get("turns")
+        if turns:
+            self.corners = [(float(t["dist"]), str(t["label"])) for t in turns if t.get("label")]
+            self.corners_from_file = True      # keep saved labels stable so edits stick
+
+    def save(self):
+        if not self.name:
+            return None
+        os.makedirs(self.folder, exist_ok=True)
+        x, z, ok = self.outline()
+        prev = {}
+        try:
+            with open(self._path()) as f:
+                prev = json.load(f)
+        except Exception:
+            pass
+        out = {
+            "track": self.name, "track_len": self.L,
+            "s1": [round(v, 1) for v in self.sector_marks[1][-25:]],
+            "s2": [round(v, 1) for v in self.sector_marks[2][-25:]],
+            "pit_entry": [round(v, 1) for v in self.pit_entry_marks[-25:]],
+            "pit_exit": [round(v, 1) for v in self.pit_exit_marks[-25:]],
+            "x": [round(float(v), 2) for v in x] if x is not None else [],
+            "z": [round(float(v), 2) for v in z] if z is not None else [],
+            "valid": [int(v) for v in ok] if ok is not None else [],
+            "turns_note": "Edit labels to match the official circuit map. Delete a row to drop a kink; "
+                          "set turns_checked to true once done.",
+            "turns_checked": prev.get("turns_checked", False),
+            "turns": prev.get("turns") or [{"label": lab, "dist": round(d, 1)} for d, lab in self.corners],
+        }
+        with open(self._path(), "w") as f:
+            json.dump(out, f, indent=1)
+        return self._path()
+
+    # -- learning
+    def update(self, snap):
+        L = self.L
+        for c in snap.cars:
+            p = self._prev.get(c.id)
+            if not c.in_lane and c.speed > 15 and 0 <= c.lap_dist < L:
+                b = int(c.lap_dist / L * BINS) % BINS
+                if self.n[b] < 50:
+                    self.sx[b] += c.pos[0]
+                    self.sz[b] += c.pos[1]
+                    self.n[b] += 1
+                    self._dirty += 1
+            if p is not None:
+                psec, plane, pdist = p
+                if psec == 1 and c.sector == 2 and not c.in_lane:
+                    self.sector_marks[1].append(c.lap_dist)
+                elif psec == 2 and c.sector == 3 and not c.in_lane:
+                    self.sector_marks[2].append(c.lap_dist)
+                if c.in_lane and not plane and c.speed > 5:
+                    self.pit_entry_marks.append(pdist)
+                elif plane and not c.in_lane:
+                    self.pit_exit_marks.append(c.lap_dist)
+            self._prev[c.id] = (c.sector, c.in_lane, c.lap_dist)
+        if not self.corners_from_file and self._dirty - self._last_detect > 400:
+            self._last_detect = self._dirty
+            self.detect_corners()
+
+    # -- derived
+    def coverage(self):
+        return float(np.mean(self.n > 0))
+
+    def outline(self):
+        ok = self.n > 0
+        if ok.sum() < BINS * 0.6:
+            return None, None, None
+        idx = np.arange(BINS)
+        x = np.where(ok, self.sx / np.maximum(self.n, 1), np.nan)
+        z = np.where(ok, self.sz / np.maximum(self.n, 1), np.nan)
+        x = np.interp(idx, idx[ok], x[ok], period=BINS)
+        z = np.interp(idx, idx[ok], z[ok], period=BINS)
+        return x, z, ok
+
+    def detect_corners(self, min_radius=320.0, min_sep=70.0):
+        """Corners are curvature peaks along the outline, numbered from the start line."""
+        x, z, _ = self.outline()
+        if x is None:
+            return
+        ds = self.L / BINS
+        w = max(3, int(25 / ds)) | 1                   # ~25 m smoothing
+        k = np.ones(w) / w
+
+        def sm(a):
+            p = np.r_[a[-w:], a, a[:w]]
+            return np.convolve(p, k, "same")[w:-w]
+        xs, zs = sm(x), sm(z)
+        dx, dz = np.gradient(xs, ds), np.gradient(zs, ds)
+        hd = np.unwrap(np.arctan2(dz, dx))
+        hd = np.r_[hd, hd[:1] + (hd[-1] - hd[0]) + (hd[1] - hd[0])]
+        curv = np.diff(hd) / ds
+        curv = sm(curv)
+        a = np.abs(curv)
+        thr = 1.0 / min_radius
+        sep = int(min_sep / ds)
+        peaks = []
+        for i in range(BINS):
+            if a[i] < thr:
+                continue
+            lo, hi = i - sep // 2, i + sep // 2
+            win = np.take(a, range(lo, hi + 1), mode="wrap")
+            if a[i] >= win.max():
+                if not peaks or (i - peaks[-1]) > sep:
+                    peaks.append(i)
+        self.corners = [((i + 0.5) * ds, f"T{n}") for n, i in enumerate(peaks, 1)]
+
+    def sectors(self):
+        out = []
+        for s in (1, 2):
+            v = self.sector_marks[s][-25:]
+            if len(v) >= 2:
+                out.append((median(v), f"S{s}"))
+        return out
+
+    def pit_entry(self):
+        v = self.pit_entry_marks[-25:]
+        return median(v) if v else None
+
+    def pit_exit(self):
+        v = self.pit_exit_marks[-25:]
+        return median(v) if v else None
