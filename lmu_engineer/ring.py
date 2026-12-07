@@ -9,6 +9,7 @@ GHOST = "#ffd60a"
 
 class Ring(QtWidgets.QWidget):
     LANE_MIN = 1 / 6          # smallest share of the ring the drawn pit lane covers
+    GAP_R, GAP_SPAN = 0.62, 0.12   # gap scale circle and its reach either side (share of ring radius)
 
     def __init__(self):
         super().__init__()
@@ -47,8 +48,16 @@ class Ring(QtWidgets.QWidget):
         p.setPen(ring_pen)
         p.setBrush(QtCore.Qt.NoBrush)
         p.drawEllipse(QtCore.QPointF(cx, cy), R, R)
+        # gap scale: the dashed circle is "level with you after your stop"; each nearby car gets a
+        # stem out from it (ahead of you once you rejoin) or in from it (behind you)
+        RG, SPAN = R * self.GAP_R, R * self.GAP_SPAN
         p.setPen(QtGui.QPen(QtGui.QColor("#dfe5ec"), 1.5, QtCore.Qt.DashLine))
-        p.drawEllipse(QtCore.QPointF(cx, cy), R * 0.72, R * 0.72)
+        p.drawEllipse(QtCore.QPointF(cx, cy), RG, RG)
+        faint = QtGui.QColor("#dfe5ec")
+        faint.setAlpha(45)
+        p.setPen(QtGui.QPen(faint, 1, QtCore.Qt.DotLine))
+        for rr in (RG - SPAN, RG + SPAN):              # ends of the scale
+            p.drawEllipse(QtCore.QPointF(cx, cy), rr, rr)
         st = self.st
         if not st:
             p.setPen(QtGui.QColor(DIM))
@@ -119,11 +128,12 @@ class Ring(QtWidgets.QWidget):
         gd = g / L * 360.0
         p.drawArc(rect, int((90 - (gd + w_deg)) * 16), int(2 * w_deg * 16))
         m = st["marker_s"]
+        marker_labels = [(g, "REJOIN")]                # placed once the pit lane is known
         if m > 0 and m < t_ref / 2:
             for sgn in (+1, -1):
                 d = g + sgn * m / t_ref * L
                 tick(d, R - 16, R + 16, GHOST, 1)
-                text(pt(d, R * 0.72 - 16), f"{'+' if sgn > 0 else '-'}{m:.0f}s", GHOST, 8, box=GHOST)
+                marker_labels.append((d, f"{'+' if sgn > 0 else '-'}{m:.0f}s"))
 
         # cars
         cars = st["cars"]
@@ -201,8 +211,9 @@ class Ring(QtWidgets.QWidget):
                     continue
                 s = dd / L * t_ref
                 mid = a.lap_dist + dd / 2
-                if in_drawn_lane(mid):
-                    continue                           # that space is the pit lane's while it is drawn
+                if in_drawn_lane(mid) or any(abs(((mid - d) + L / 2) % L - L / 2) < 0.015 * L
+                                             for d, _ in marker_labels):
+                    continue                           # leave room for the lane and the ghost labels                           # that space is the pit lane's while it is drawn
                 text(pt(mid, R * 0.84), f"{s:.1f}", "#e6ebf1", 11, bold=True)
         # tags: stacked outward when neighbours crowd each other
         levels = [R + 48, R + 80, R + 112]
@@ -262,6 +273,34 @@ class Ring(QtWidgets.QWidget):
             self._pts.append((q, tip))
             self._pts.append((tq, tip))
 
+        # gap scale stems: how far ahead (out) or behind (in) each nearby car is once you rejoin.
+        # Drawn at the car's place on the ring, so a car just ahead of you on the road that is
+        # due to stop shows up as an inward stem: it will be behind you after both stops.
+        scale_s = max(float(st["marker_s"]), 10.0)
+        last_lab = -9.0
+        for c in vis:
+            r = gaps.get(c.id)
+            if c.id == me.id or r is None or abs(r[1]) > scale_s:
+                continue
+            ga = r[1]
+            d = c.lap_dist
+            if c.in_lane:                              # follow the car onto the drawn lane
+                q = lane_pos(d)
+                d = (math.atan2(q.x() - cx, cy - q.y()) % (2 * math.pi)) / (2 * math.pi) * L
+            head = RG + max(-1.0, min(1.0, ga / scale_s)) * SPAN
+            ccol = QtGui.QColor(colour(c.klass))
+            p.setPen(QtGui.QPen(ccol, 2.5, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+            p.drawLine(pt(d, RG), pt(d, head))
+            p.setPen(QtGui.QPen(QtGui.QColor(BG), 1))
+            p.setBrush(ccol if not r[3] else QtGui.QColor(BG))    # hollow head: rival in/due to stop
+            if r[3]:
+                p.setPen(QtGui.QPen(ccol, 2))
+            p.drawEllipse(pt(d, head), 4, 4)
+            a = ang(d)
+            if abs(a - last_lab) * RG > 22:                       # skip a label that would overlap
+                last_lab = a
+                text(pt(d, head + (12 if ga >= 0 else -12)), f"{ga:+.0f}", "#c9d1da", 7)
+
         # marker labels on top of everything round the ring, on a solid background
         for md, s, mcol, bold in markers:
             text(pt(md, MARK_R), s, mcol, 8, bold, box=mcol, fill=BG)
@@ -279,9 +318,14 @@ class Ring(QtWidgets.QWidget):
         p.setBrush(QtCore.Qt.NoBrush)
         p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 3, QtCore.Qt.DashLine))
         p.drawEllipse(pt(g, R), 12, 12)
-        # over the pit lane the label moves inside the dashed ring, clear of the lane and its slants
-        near_lane = lane_known and ((g - d0 + 0.03 * L) % L < draw_span + 0.06 * L)
-        text(pt(g, R * 0.72 - 16 if near_lane else R * 0.72 + 18), "REJOIN", GHOST, 8, True)
+        # REJOIN and +/- marker labels just inside the ring; over the pit lane they go outside it
+        for d, s in marker_labels:
+            near_lane = lane_known and ((d - d0 + 0.03 * L) % L < draw_span + 0.06 * L)
+            rr = R + 30 if near_lane else R - 24
+            if s == "REJOIN":
+                text(pt(d, rr), s, GHOST, 8, True, box=GHOST, fill=BG)
+            else:
+                text(pt(d, rr), s, GHOST, 8, box=GHOST, fill=BG)
 
         # centre: stop loss and the position change
         in_stop = st.get("in_stop", False)
@@ -292,3 +336,5 @@ class Ring(QtWidgets.QWidget):
         col = "#30a46c" if d <= 0 else ("#f5a524" if d <= 2 else "#e5484d")
         text(QtCore.QPointF(cx, cy + 28), f"P{rj.place_class_now}  ->  P{rj.place_class_after}", col, 18, True)
         text(QtCore.QPointF(cx, cy + 54), f"{me.klass}   #{me.number}  {me.code}", DIM, 9)
+        text(QtCore.QPointF(cx, cy + 74), f"dashed ring: level with you after the stop", DIM, 7)
+        text(QtCore.QPointF(cx, cy + 88), f"stem out = ahead, in = behind (to {scale_s:.0f} s)", DIM, 7)
