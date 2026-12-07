@@ -181,6 +181,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
     # ------------------------------------------------------------------ telemetry tab
     AXIS_W = 46
+    NON_NEGATIVE = {"speed", "rpm", "fuel", "ve", "hybrid", "tyre_t", "tyre_p", "tyre_w", "brake_t", "temps",
+                    "aids", "tc_detail", "lico", "tl"}
 
     def _build_telemetry(self):
         w = QtWidgets.QWidget()
@@ -281,7 +283,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.corner_strip = strip
         rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "#ffd60a")], False, None)] + vis
         tall = {"delta": 3, "speed": 3, "pedals": 2}
+        self._plot_yr = []
         for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
+            # value-axis floor/ceiling: the plot's fixed range, or a zero floor for non-negative channels
+            self._plot_yr.append(yr or ((0, None) if pid in self.NON_NEGATIVE else None))
             p = self.gl.addPlot(row=i + 1, col=0)
             names = "".join(f"&nbsp;&nbsp;<span style='color:{col}'>{channels.CHANNELS[k][0]}</span>"
                             for k, col in chans) if len(chans) > 1 else ""
@@ -289,6 +294,8 @@ class MainWindow(QtWidgets.QMainWindow):
                        size="9pt", justify="left")
             p.showGrid(x=True, y=True, alpha=0.15)
             p.setMenuEnabled(False)
+            p.setMouseEnabled(x=True, y=False)    # zoom and pan along the lap only; values scale themselves
+            p.hideButtons()
             ax = p.getAxis("left")
             ax.setWidth(self.AXIS_W)
             ax.enableAutoSIPrefix(False)
@@ -318,10 +325,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plots.append(p)
         self.gl.ci.layout.setRowStretchFactor(0, 0)
         self.delta_plot = self.plots[0]
-        strip.setXRange(0, self.laps.L, padding=0.005)
         self._xr = None
+        self._lock_axes(self.laps.L)
         self._corner_items = []
         self._draw_corners()
+
+    def _lock_axes(self, L):
+        """Distance is held to 0..lap length: zoom in and pan within the lap, never past either end."""
+        for p in [self.corner_strip] + self.plots:
+            p.getViewBox().setLimits(xMin=0, xMax=L, minXRange=50, maxXRange=L)
+            p.setXRange(0, L, padding=0)
+        # fixed ranges (pedals, gear, steering) cannot be panned or zoomed off either
+        # channels that cannot go below zero never show a negative scale either
+        for p, yr in zip(self.plots, self._plot_yr):
+            if yr:
+                p.getViewBox().setLimits(yMin=yr[0], yMax=yr[1])
 
     def _draw_corners(self):
         if not getattr(self, "plots", None):
@@ -588,6 +606,9 @@ class MainWindow(QtWidgets.QMainWindow):
         prof = self.profiles.get(self.track, {})
         self.tracker.reset()
         self.laps.reset(L)
+        if getattr(self, "plots", None):
+            self._xr = (L, self._plot_sig)
+            self._lock_axes(L)             # distance axis = this circuit's length (scoring mLapDist range)
         self.line.reset()
         self.health.reset()
         self.tracker.prior_loss = dict(prof.get("loss", {}))
@@ -676,7 +697,7 @@ class MainWindow(QtWidgets.QMainWindow):
         lr = self.laps
         if getattr(self, "_xr", None) != (lr.L, self._plot_sig):
             self._xr = (lr.L, self._plot_sig)      # whole lap in view, whatever the track length
-            self.corner_strip.setXRange(0, lr.L, padding=0.005)
+            self._lock_axes(lr.L)
         if lr.cd:
             self.curves["delta"].setData(lr.cd, lr.cdl)
             # robust range: ignore the odd spike as the lap starts, keep zero in view
