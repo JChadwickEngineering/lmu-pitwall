@@ -1,0 +1,10 @@
+{
+  "Simulated Circuit": {
+    "loss": {
+      "Hypercar": 49.5,
+      "LMP2": 49.07,
+      "LMGT3": 52.37
+    },
+    "track_len": 5500.0
+  }
+}

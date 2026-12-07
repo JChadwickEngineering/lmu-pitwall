@@ -85,7 +85,6 @@ class Ring(QtWidgets.QWidget):
 
         # control line
         tick(0, R - 12, R + 12, "#ffffff", 3)
-        text(pt(0, R - 26), "CL", DIM, 8)
         # sectors
         for d, lab in st.get("sectors", []):
             p.setPen(QtCore.Qt.NoPen)
@@ -127,9 +126,55 @@ class Ring(QtWidgets.QWidget):
         gaps = {r[0].id: r for r in rj.all_rows}
         vis = [c for c in cars if st["all_classes"] or c.klass == me.klass or c.id in team_ids]
         vis = sorted(vis, key=lambda c: c.lap_dist % L)
-        # gaps between neighbours on the inner ring
-        if 2 <= len(vis) <= 40:
-            for a, b in zip(vis, vis[1:] + vis[:1]):
+
+        # pit lane: an inner lane from pit entry to pit exit, drawn while any car is in it
+        Rl = R * 0.87
+        pe, px = st.get("pit_entry"), st.get("pit_exit")
+        lane_known = pe is not None and px is not None and 0 < (px - pe) % L < 0.5 * L
+        span = (px - pe) % L if lane_known else 0.0
+        drop = 0.2 * span                              # length of the slanted drop in and climb out
+        lane_open = any(c.in_lane for c in cars)
+
+        def lane_pos(d):
+            """Point on the pit lane for a car at lap distance d (held to the learned lane)."""
+            if not lane_known:
+                return pt(d, Rl)
+            off = (d - pe) % L
+            if off > span:                             # outside the learned lane: snap to the nearer end
+                off = span if off - span < (L - off) else 0.0
+            if off < drop:                             # dropping in from the track
+                r = R + (Rl - R) * off / drop
+            elif off > span - drop:                    # climbing back out to the track
+                r = R + (Rl - R) * (span - off) / drop
+            else:
+                r = Rl
+            return pt(pe + off, r)
+
+        if lane_open:
+            amber = QtGui.QColor("#f5a524")
+            amber.setAlpha(200)
+            if lane_known:
+                path = QtGui.QPainterPath(pt(pe, R))
+                n = max(12, int(span / L * 360))
+                for i in range(1, n + 1):
+                    path.lineTo(lane_pos(pe + span * i / n))
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.setPen(QtGui.QPen(amber, 5, QtCore.Qt.SolidLine, QtCore.Qt.RoundCap, QtCore.Qt.RoundJoin))
+                p.drawPath(path)
+                text(pt(pe + span / 2, Rl - 18), "PIT LANE", "#f5a524", 8, True)
+            else:
+                p.setPen(QtGui.QPen(amber, 2, QtCore.Qt.DashLine))
+                p.setBrush(QtCore.Qt.NoBrush)
+                p.drawEllipse(QtCore.QPointF(cx, cy), Rl, Rl)
+                text(QtCore.QPointF(cx, cy - Rl + 18), "PIT LANE (entry/exit not learned yet)", "#f5a524", 8)
+
+        if not (lane_open and lane_known and (0 - pe) % L < span):
+            text(pt(0, R * 0.79), "CL", DIM, 8)           # hidden while the drawn pit lane crosses the line
+
+        on_track = [c for c in vis if not c.in_lane]
+        # gaps between neighbours on track (cars in the pit lane are not racing for position here)
+        if 2 <= len(on_track) <= 40:
+            for a, b in zip(on_track, on_track[1:] + on_track[:1]):
                 dd = (b.lap_dist - a.lap_dist) % L
                 if dd <= 0:
                     continue
@@ -137,21 +182,33 @@ class Ring(QtWidgets.QWidget):
                     continue
                 s = dd / L * t_ref
                 mid = a.lap_dist + dd / 2
+                if lane_open and lane_known and (mid - pe) % L < span:
+                    continue                           # that space is the pit lane's while it is drawn
                 text(pt(mid, R * 0.84), f"{s:.1f}", "#e6ebf1", 11, bold=True)
         # tags: stacked outward when neighbours crowd each other
         levels = [R + 48, R + 80, R + 112]
         last_ang = [-9.0] * len(levels)
         for c in vis:
             col = QtGui.QColor(colour(c.klass))
-            q = pt(c.lap_dist, R)
             mine = c.id == me.id
-            if c.in_lane:
-                p.setBrush(QtGui.QColor(BG))
-                p.setPen(QtGui.QPen(col, 2.5))
-            else:
-                p.setBrush(col)
-                p.setPen(QtGui.QPen(QtGui.QColor("#ffffff") if (mine or c.id in team_ids) else QtGui.QColor(BG), 2))
             rad = 9 if mine else 6.5
+            edge = QtGui.QColor("#ffffff") if (mine or c.id in team_ids) else QtGui.QColor(BG)
+            in_box = c.in_lane and c.speed < 1.0
+            if c.in_lane:
+                q = lane_pos(c.lap_dist)
+                if in_box:                             # stationary: square pit box around the car
+                    p.setBrush(QtCore.Qt.NoBrush)
+                    p.setPen(QtGui.QPen(QtGui.QColor("#f5a524"), 2))
+                    p.drawRect(QtCore.QRectF(q.x() - rad - 5, q.y() - rad - 5, 2 * rad + 10, 2 * rad + 10))
+                    p.setBrush(col)
+                    p.setPen(QtGui.QPen(edge, 2))
+                else:                                  # moving in the lane: hollow
+                    p.setBrush(QtGui.QColor(BG))
+                    p.setPen(QtGui.QPen(col, 2.5))
+            else:
+                q = pt(c.lap_dist, R)
+                p.setBrush(col)
+                p.setPen(QtGui.QPen(edge, 2))
             p.drawEllipse(q, rad, rad)
             a = ang(c.lap_dist)
             lvl = 0
@@ -164,7 +221,7 @@ class Ring(QtWidgets.QWidget):
             last_ang[lvl] = a
             tq = pt(c.lap_dist, levels[lvl])
             p.setPen(QtGui.QPen(QtGui.QColor(colour(c.klass)), 1))
-            p.drawLine(pt(c.lap_dist, R + rad), pt(c.lap_dist, levels[lvl] - 10))
+            p.drawLine(pt(c.lap_dist, R + rad) if not c.in_lane else q, pt(c.lap_dist, levels[lvl] - 10))
             label = c.number or str(c.id)
             if mine:
                 text(tq, label, "#0b0e12", 10, True, fill=GHOST, wbox=44)
@@ -177,13 +234,13 @@ class Ring(QtWidgets.QWidget):
             if r is not None:
                 tip += f"\nnow {r[2]:+.1f} s, after your stop {r[1]:+.1f} s {r[3]}"
             if c.in_lane:
-                tip += "\nin pit lane"
+                tip += "\nin pit box (stationary)" if in_box else "\nin pit lane"
             self._pts.append((q, tip))
             self._pts.append((tq, tip))
 
         # radial lines and the ghost
         p.setPen(QtGui.QPen(QtGui.QColor("#ffffff"), 2))
-        p.drawLine(pt(me.lap_dist, R * 0.42), pt(me.lap_dist, R - 10))
+        p.drawLine(pt(me.lap_dist, R * 0.42), pt(me.lap_dist, (Rl if me.in_lane else R) - 10))
         p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 2, QtCore.Qt.DashLine))
         p.drawLine(pt(g, R * 0.42), pt(g, R - 12))
         p.setBrush(QtCore.Qt.NoBrush)
