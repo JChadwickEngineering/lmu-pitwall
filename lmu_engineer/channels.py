@@ -33,12 +33,23 @@ CHANNELS = {
     "lift_coast": ("Lift and coast progress", ""),
     "track_limits": ("Track limit steps", ""),
     "arb_f": ("Front anti-roll bar", ""), "arb_r": ("Rear anti-roll bar", ""),
+    "vert_g": ("Vertical acceleration", "g"),
+    "steer_torque": ("Steering shaft torque", "Nm"),
+    "third_f": ("Front third element", "mm"), "third_r": ("Rear third element", "mm"),
+    "gap_next": ("Gap to the car ahead", "s"),
 }
 for _w in WHEELS:
     CHANNELS[f"tyre_t_{_w}"] = (f"Tyre temperature {_w} (centre)", "C")
     CHANNELS[f"tyre_p_{_w}"] = (f"Tyre pressure {_w}", "kPa")
     CHANNELS[f"tyre_w_{_w}"] = (f"Tyre life left {_w}", "%")   # mWear 1.0 = new (seen live)
     CHANNELS[f"brake_t_{_w}"] = (f"Brake temperature {_w}", "C")
+    CHANNELS[f"brake_core_{_w}"] = (f"Brake core temperature {_w}", "C")
+    CHANNELS[f"brake_thick_{_w}"] = (f"Brake disc thickness {_w}", "mm")
+    CHANNELS[f"tyre_carcass_{_w}"] = (f"Tyre carcass temperature {_w}", "C")
+    CHANNELS[f"tyre_rim_{_w}"] = (f"Wheel rim temperature {_w}", "C")
+    CHANNELS[f"slip_{_w}"] = (f"Wheel slip {_w} (lock-up -, wheelspin +)", "%")
+    CHANNELS[f"susp_{_w}"] = (f"Suspension position {_w}", "mm")
+    CHANNELS[f"ride_{_w}"] = (f"Ride height {_w}", "mm")
 
 W_COL = ("#4cc2ff", "#f5a524", "#30a46c", "#e5484d")
 
@@ -68,16 +79,47 @@ PLOTS = [
     ("lico", "Lift and coast progress", "", [("lift_coast", "#30a46c")], False, None, False),
     ("tl", "Track limit steps", "", [("track_limits", "#e5484d")], True, None, False),
     ("clutch", "Clutch", "%", [("clutch", "#d5dbe3")], False, (0, 105), False),
+    ("slip", "Wheel slip (lock-up -, wheelspin +)", "%", [(f"slip_{w}", c) for w, c in zip(WHEELS, W_COL)], False,
+     (-40, 40), False),
+    ("brake_core", "Brake core temperature", "C", [(f"brake_core_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("brake_thick", "Brake disc thickness", "mm", [(f"brake_thick_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("tyre_carcass", "Tyre carcass temperature", "C", [(f"tyre_carcass_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("tyre_rim", "Wheel rim temperature", "C", [(f"tyre_rim_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("susp", "Suspension position", "mm", [(f"susp_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("ride4", "Ride height per corner", "mm", [(f"ride_{w}", c) for w, c in zip(WHEELS, W_COL)], False, None, False),
+    ("third", "Third elements", "mm", [("third_f", "#4cc2ff"), ("third_r", "#f5a524")], False, None, False),
+    ("vert_g", "Vertical acceleration", "g", [("vert_g", "#d5dbe3")], False, None, False),
+    ("steer_torque", "Steering shaft torque", "Nm", [("steer_torque", "#ab4aba")], False, None, False),
+    ("gap_next", "Gap to the car ahead", "s", [("gap_next", "#ffd60a")], False, None, False),
 ]
 PLOT_IDS = [p[0] for p in PLOTS]
 DEFAULT_PLOTS = [p[0] for p in PLOTS if p[6]]
+# Plots only LMU's telemetry files can fill (shared memory has no such field): ANALYSIS offers them, LIVE does not
+FILE_ONLY = {"slip", "brake_core", "brake_thick", "tyre_rim", "gap_next"}
+LIVE_PLOTS = [p for p in PLOTS if p[0] not in FILE_ONLY]
+LIVE_PLOT_IDS = [p[0] for p in LIVE_PLOTS]
+
+
+_IS_PERCENT = {}           # per channel: True once a value above 1 has been seen
+
+
+def percent(key, v):
+    """A level the game may give as a fraction or as percent, in percent. A value above 1 can only be percent,
+    and once one has been seen the scale is kept, so a level ending below 1 % is not read as a fraction and
+    shown as full. Used for mVirtualEnergy (LMU's own files hold it both ways) and mSoC."""
+    if v is None:
+        return None
+    if v > 1.0001:
+        _IS_PERCENT[key] = True
+    return v if _IS_PERCENT.get(key) else v * 100.0
+
+
+def reset_scales():
+    _IS_PERCENT.clear()
 
 
 def ve_percent(v):
-    """mVirtualEnergy scale is unconfirmed: treat <= 1 as a fraction, otherwise as percent."""
-    if v is None:
-        return None
-    return v * 100.0 if v <= 1.0001 else v
+    return percent("ve", v)
 
 
 def from_telem(t):
@@ -96,13 +138,15 @@ def from_telem(t):
         "motor_map": t.mMotorMap, "migration": t.mMigration,
         "tc_active": float(t.mTCActive), "abs_active": float(t.mABSActive),
         "bias": (1.0 - t.mRearBrakeBias) * 100,
-        "fuel": t.mFuel, "ve": ve_percent(t.mVirtualEnergy), "soc": t.mSoC * 100 if t.mSoC <= 1.0001 else t.mSoC,
+        "fuel": t.mFuel, "ve": ve_percent(t.mVirtualEnergy), "soc": percent("soc", t.mSoC),
         "regen": t.mRegen, "motor_torque": t.mElectricBoostMotorTorque,
         "lat_g": t.mLocalAccel.x / 9.81, "long_g": -t.mLocalAccel.z / 9.81,
         "ride_f": t.mFrontRideHeight * 1000, "ride_r": t.mRearRideHeight * 1000,
         "water": t.mEngineWaterTemp, "oil": t.mEngineOilTemp,
         "lift_coast": t.mLiftAndCoastProgress, "track_limits": t.mTrackLimitsSteps,
         "arb_f": t.mFrontAntiSway, "arb_r": t.mRearAntiSway,
+        "vert_g": t.mLocalAccel.y / 9.81, "steer_torque": t.mSteeringShaftTorque,
+        "third_f": t.mFront3rdDeflection * 1000, "third_r": t.mRear3rdDeflection * 1000,
     }
     for i, w in enumerate(WHEELS):
         k = W[i].mTemperature[1]
@@ -110,6 +154,10 @@ def from_telem(t):
         ch[f"tyre_p_{w}"] = W[i].mPressure
         ch[f"tyre_w_{w}"] = W[i].mWear * 100
         ch[f"brake_t_{w}"] = W[i].mBrakeTemp - 273.15   # Kelvin in LMU (cold car = ambient + 273.15)
+        k = W[i].mTireCarcassTemperature
+        ch[f"tyre_carcass_{w}"] = k - 273.15 if k > 1 else None
+        ch[f"susp_{w}"] = W[i].mSuspensionDeflection * 1000
+        ch[f"ride_{w}"] = W[i].mRideHeight * 1000
     return ch
 
 

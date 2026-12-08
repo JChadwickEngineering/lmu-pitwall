@@ -25,6 +25,10 @@ class TrackModel:
         self.sx = np.zeros(BINS)
         self.sz = np.zeros(BINS)
         self.n = np.zeros(BINS)
+        self.slat = np.zeros(BINS)             # sum of mPathLateral in each bin, alongside sx/sz
+        self.hand = 0.0                        # orientation evidence: < 0 world z points up the map
+        self.hand_n = 0
+        self.z_saved = None                    # orientation found on an earlier visit
         self.sector_marks = {1: [], 2: []}     # lap distance where S1 and S2 end
         self.pit_entry_marks, self.pit_exit_marks = [], []
         self._prev = {}
@@ -54,6 +58,10 @@ class TrackModel:
         if j.get("x") and len(j["x"]) == BINS:
             self.sx, self.sz = np.array(j["x"], float), np.array(j["z"], float)
             self.n = np.ones(BINS) * np.array(j.get("valid", [1] * BINS), float)
+        if j.get("z_sign") in (1, -1):
+            self.z_saved = int(j["z_sign"])
+        if j.get("lat") and len(j["lat"]) == BINS:
+            self.slat = np.array(j["lat"], float) * self.n
         turns = j.get("turns")
         if turns:
             self.corners = [(float(t["dist"]), str(t["label"])) for t in turns if t.get("label")]
@@ -79,6 +87,8 @@ class TrackModel:
             "x": [round(float(v), 2) for v in x] if x is not None else [],
             "z": [round(float(v), 2) for v in z] if z is not None else [],
             "valid": [int(v) for v in ok] if ok is not None else [],
+            "lat": [round(float(v), 2) for v in self.lat_mean()],
+            "z_sign": self.z_sign_found(),
             "turns_note": "Edit labels to match the official circuit map. Delete a row to drop a kink; "
                           "set turns_checked to true once done.",
             "turns_checked": prev.get("turns_checked", False),
@@ -98,8 +108,10 @@ class TrackModel:
                 if self.n[b] < 50:
                     self.sx[b] += c.pos[0]
                     self.sz[b] += c.pos[1]
+                    self.slat[b] += c.path_lat
                     self.n[b] += 1
                     self._dirty += 1
+                self._orient(c, b)
             if p is not None:
                 psec, plane, pdist = p
                 if psec == 1 and c.sector == 2 and not c.in_lane:
@@ -114,6 +126,48 @@ class TrackModel:
         if not self.corners_from_file and self._dirty - self._last_detect > 400:
             self._last_detect = self._dirty
             self.detect_corners()
+
+    # -- orientation
+    # The map draws world x to the right. Whether world z then points up or down the map depends on the
+    # handedness of the game's world, which nothing in the data states. mPathLateral says it: it is + to the
+    # right of travel. A car right of the field's average line must sit right of it on the map too, so the
+    # sign of (sideways offset on the map) x (offset in mPathLateral) over many samples settles it.
+    ORIENT_MIN = 300                       # samples before trusting the evidence
+    ORIENT_MAX = 5000
+
+    def lat_mean(self):
+        return np.where(self.n > 0, self.slat / np.maximum(self.n, 1), 0.0)
+
+    def _orient(self, c, b):
+        if self.hand_n >= self.ORIENT_MAX or self.n[b] < 5 or not c.path_lat:
+            return
+        nb = self.n
+        i, j = (b - 3) % BINS, (b + 3) % BINS
+        if nb[i] == 0 or nb[j] == 0:
+            return
+        cx, cz = self.sx[b] / nb[b], self.sz[b] / nb[b]
+        tx = self.sx[j] / nb[j] - self.sx[i] / nb[i]
+        tz = self.sz[j] / nb[j] - self.sz[i] / nb[i]
+        t = float(np.hypot(tx, tz))
+        if t < 1e-6:
+            return
+        side = (tx * (c.pos[1] - cz) - tz * (c.pos[0] - cx)) / t    # + = left of travel with z up
+        dlat = c.path_lat - self.slat[b] / nb[b]                    # + = right of the field's line
+        if abs(dlat) < 0.5 or abs(side) > 40:
+            return
+        self.hand += float(np.clip(side * dlat, -25.0, 25.0))
+        self.hand_n += 1
+
+    def z_sign_found(self):
+        """+1 world z up the map, -1 down; None until the evidence is clear."""
+        if self.hand_n < self.ORIENT_MIN or abs(self.hand) < 2.0 * self.hand_n ** 0.5:
+            return self.z_saved
+        return 1 if self.hand < 0 else -1
+
+    @property
+    def z_sign(self):
+        """The orientation to draw with: found, else saved, else z up (LMU's world is left-handed, y up)."""
+        return self.z_sign_found() or 1
 
     # -- derived
     def coverage(self):

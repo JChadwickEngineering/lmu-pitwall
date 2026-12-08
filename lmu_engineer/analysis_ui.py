@@ -18,7 +18,9 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 import channels
 import lmu_files
+import live_timing as LT
 import recorder
+import results_xml as RX
 import session_analysis as SA
 import track_geometry as TG
 from library import Entry, Library, norm_track
@@ -2118,6 +2120,243 @@ def _hms(t):
     return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}"
 
 
+# ====================================================================== results files
+RX_KIND_COL = LT.EVENT_COL                 # the same colours as LIVE race control
+RX_KIND_NAME = {"limits": "Track limits", "penalty": "Penalty", "served": "Penalty served", "contact": "Contact",
+                "damage": "Damage", "driver_change": "Driver change", "chat": "Chat"}
+
+
+def _pct(v, dp=1):
+    return "-" if v is None else f"{v * 100:.{dp}f}"
+
+
+class ResultsTab(QtWidgets.QWidget):
+    """LMU's results files: every car's laps with fuel, VE and tyre wear, stints, and the session's events
+    (track limits, penalties, contact, damage, driver changes) that shared memory never shows."""
+
+    def __init__(self, st: AnalysisState):
+        super().__init__()
+        self.st = st
+        self._files: List[str] = []
+        self._r = None
+        lay = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("Session"))
+        self.pick = QtWidgets.QComboBox()
+        self.pick.setMinimumWidth(460)
+        self.pick.currentIndexChanged.connect(self._load)
+        top.addWidget(self.pick)
+        top.addWidget(QtWidgets.QLabel("Class"))
+        self.klass = QtWidgets.QComboBox()
+        self.klass.currentIndexChanged.connect(self.redraw)
+        top.addWidget(self.klass)
+        self.only_race = QtWidgets.QCheckBox("Races only")
+        self.only_race.setChecked(True)
+        self.only_race.toggled.connect(self.reload)
+        top.addWidget(self.only_race)
+        rb = QtWidgets.QPushButton("Rescan")
+        rb.clicked.connect(self.reload)
+        top.addWidget(rb)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self.head = QtWidgets.QLabel("")
+        self.head.setWordWrap(True)
+        self.head.setTextFormat(QtCore.Qt.RichText)
+        lay.addWidget(self.head)
+        self.tabs = QtWidgets.QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        self.cls = _table(["Pos", "Class", "#", "Team", "Drivers", "Car", "Laps", "Best", "Stops", "Status"])
+        self.tabs.addTab(self.cls, "Classification")
+        self.stints = _table(["#", "Team", "Stint", "Laps", "From", "To", "Ended", "Average lap", "Fuel/lap %",
+                              "VE/lap %", "Wear/lap % FL", "FR", "RL", "RR", "Tyres"])
+        self.tabs.addTab(self.stints, "Stints and energy")
+        ev = QtWidgets.QWidget()
+        el = QtWidgets.QVBoxLayout(ev)
+        el.setContentsMargins(0, 0, 0, 0)
+        row = QtWidgets.QHBoxLayout()
+        self.kinds = {}
+        for k, name in RX_KIND_NAME.items():
+            cb = QtWidgets.QCheckBox(name)
+            cb.setChecked(k != "chat")
+            cb.setStyleSheet(f"color:{RX_KIND_COL[k]};")
+            cb.toggled.connect(self._draw_events)
+            row.addWidget(cb)
+            self.kinds[k] = cb
+        self.nfa = QtWidgets.QCheckBox("Hide track limits with no action")
+        self.nfa.setChecked(True)
+        self.nfa.toggled.connect(self._draw_events)
+        row.addWidget(self.nfa)
+        self.only_class = QtWidgets.QCheckBox("Only the class picked")
+        self.only_class.setChecked(True)
+        self.only_class.toggled.connect(self._draw_events)
+        row.addWidget(self.only_class)
+        row.addStretch(1)
+        el.addLayout(row)
+        self.events = _table(["Time", "Event", "Driver", "Detail"])
+        self.events.horizontalHeader().setStretchLastSection(True)
+        el.addWidget(self.events, 1)
+        self.tabs.addTab(ev, "Race control")
+        self.rates = _table(["Class", "Fuel/lap %", "VE/lap %", "Runs out first", "Laps on a full tank",
+                             "Stint seen here", "Wear/lap % FL", "FR", "RL", "RR", "Lap here", "Laps of data"])
+        self.tabs.addTab(self.rates, "Class rates")
+        st.entries_changed.connect(self.reload)
+        self.reload()
+
+    def folder(self):
+        return RX.folder_from_telemetry(self.st.lib.lmu_dir)
+
+    def reload(self):
+        cur = self.pick.currentData()
+        fs = RX.files(self.folder())
+        if self.only_race.isChecked():
+            fs = [f for f in fs if re.search(r"R\d+\.xml$", f)]
+        self._files = fs
+        self.pick.blockSignals(True)
+        self.pick.clear()
+        for f in fs:
+            r = RX.load(f)
+            if r is None:
+                continue
+            classes = sorted({e.klass for e in r.entries})
+            self.pick.addItem(f"{r.type_name} {r.start}  {r.course or r.venue}  ({len(r.entries)} cars: "
+                              f"{', '.join(classes)})", f)
+        i = self.pick.findData(cur) if cur else -1
+        self.pick.setCurrentIndex(max(i, 0))
+        self.pick.blockSignals(False)
+        self._load()
+
+    def _load(self):
+        f = self.pick.currentData()
+        self._r = RX.load(f) if f else None
+        r = self._r
+        self.klass.blockSignals(True)
+        keep = self.klass.currentText()
+        self.klass.clear()
+        if r is not None:
+            mine = next((e.klass for e in r.entries if self._mine(e)), None)
+            classes = sorted({e.klass for e in r.entries})
+            self.klass.addItems(classes + ["All"])
+            j = self.klass.findText(keep if keep in classes + ["All"] else (mine or "All"))
+            self.klass.setCurrentIndex(max(j, 0))
+        self.klass.blockSignals(False)
+        self.redraw()
+
+    def _mine(self, e) -> bool:
+        """A car one of your drivers drove. Online every human is marked isPlayer, so names from your own
+        LMU sessions in the library are used, and isPlayer only in an offline session."""
+        if self._r is not None and not self._r.multiplayer:
+            return e.is_player
+        names = {x.main.get("driver", "") for x in self.st.lib.entries} - {""}
+        return bool(names & ({e.driver} | set(e.drivers)))
+
+    def _entries(self):
+        r, k = self._r, self.klass.currentText()
+        if r is None:
+            return []
+        es = [e for e in r.entries if k == "All" or e.klass == k]
+        return sorted(es, key=lambda e: (e.class_position if k != "All" else e.position) or 999)
+
+    def redraw(self):
+        r = self._r
+        for t in (self.cls, self.stints, self.events, self.rates):
+            t.setRowCount(0)
+        if r is None:
+            self.head.setText(f"No results files in {self.folder()}. LMU writes one at the end of every session.")
+            return
+        has_fuel = any(lp.fuel is not None for e in r.entries for lp in e.laps)
+        self.head.setText(
+            f"<b>{r.course or r.venue}</b> {r.type_name}, {r.start}, {r.track_len:.0f} m, "
+            f"{'online' if r.multiplayer else 'offline'}, fuel x{r.fuel_mult:g}, tyres x{r.tyre_mult:g}. "
+            + ("" if has_fuel else "<span style='color:#f5a524'>This file has no fuel, VE or tyre data "
+                                   "(LMU leaves it out of some sessions).</span>"))
+        es = self._entries()
+        k = self.klass.currentText()
+        self.cls.setRowCount(len(es))
+        for i, e in enumerate(es):
+            drivers = ", ".join(e.drivers) if e.drivers else e.driver
+            vals = [str(e.class_position if k != "All" else e.position), e.klass, e.number, e.team, drivers, e.car,
+                    str(sum(1 for lp in e.laps if lp.time)), fmt_lap(e.best_lap), str(e.pitstops), e.finish_status]
+            col = "#ffd60a" if self._mine(e) else FG
+            for j, v in enumerate(vals):
+                self.cls.setItem(i, j, _item(v, colour=col))
+        _fit(self.cls)
+        rows = []
+        for e in es:
+            byn = {lp.num: lp for lp in e.laps}
+            for n, s in enumerate(e.stints(), 1):
+                laps = [byn[x] for x in range(s["first"], s["last"] + 1) if x in byn]
+                runs = [run for run in RX._runs(RX.Entry(**{**e.__dict__, "laps": laps}))]
+                fuel = RX._wmedian([v for v in (RX._rate(run, lambda l: l.fuel) for run in runs) if v])
+                ve = RX._wmedian([v for v in (RX._rate(run, lambda l: l.ve) for run in runs) if v])
+                wear = [RX._wmedian([v for v in (RX._rate(run, lambda l, i=i: l.wear[i] if l.wear else None)
+                                                 for run in runs) if v]) for i in range(4)]
+                times = [lp.time for lp in laps if lp.time and not lp.pit]
+                tyres = sorted({lp.compound_f for lp in laps if lp.compound_f} | {lp.compound_r for lp in laps if lp.compound_r})
+                rows.append((e, [e.number, e.team, str(n), str(s["laps"]), str(s["first"]), str(s["last"]),
+                                 "refuel" if s["ended_by_stop"] else "end", fmt_lap(RX._clean_median(times)),
+                                 _pct(fuel, 2), _pct(ve, 2)] + [_pct(w, 2) for w in wear] + ["/".join(tyres)]))
+        self.stints.setRowCount(len(rows))
+        for i, (e, vals) in enumerate(rows):
+            col = "#ffd60a" if self._mine(e) else FG
+            for j, v in enumerate(vals):
+                self.stints.setItem(i, j, _item(v, colour=col))
+        _fit(self.stints)
+        self._draw_events()
+        pri = RX.class_priors([RX.load(f) for f in RX.files(self.folder())[:120]], r.course or r.venue,
+                              r.track_len)
+        ks = sorted(pri)
+        self.rates.setRowCount(len(ks))
+        for i, kk in enumerate(ks):
+            p, pl = pri[kk], RX.per_lap(pri[kk], r.track_len)
+            vals = [kk, _pct(pl["fuel"], 2), _pct(pl["ve"], 2), pl["limited_by"] or "-",
+                    "-" if pl["tank_laps"] is None else str(pl["tank_laps"]),
+                    "-" if not p["stint_laps"] else f"{p['stint_laps']:g} ({p['n_stints']})"]
+            vals += [_pct(w, 2) for w in pl["wear"]] + [fmt_lap(p["lap_time"]), f"{p['laps_here']} here, {p['laps']} all"]
+            for j, v in enumerate(vals):
+                self.rates.setItem(i, j, _item(v))
+        _fit(self.rates)
+
+    def _draw_events(self):
+        r = self._r
+        self.events.setRowCount(0)
+        if r is None:
+            return
+        names = None
+        if self.only_class.isChecked() and self.klass.currentText() != "All":
+            names = set()
+            for e in self._entries():
+                names |= {e.driver, *e.drivers}
+        seen, rows = set(), []
+        for ev in r.events:
+            cb = self.kinds.get(ev.kind)
+            if cb is None or not cb.isChecked():
+                continue
+            if ev.kind == "limits" and self.nfa.isChecked() and ev.text.strip().lower() == "no further action":
+                continue
+            if names is not None and ev.kind != "chat" and ev.driver not in names and ev.other not in names:
+                continue
+            key = (round(ev.et, 1), ev.kind, ev.driver, ev.text)
+            if key in seen:                   # the file repeats some entries
+                continue
+            seen.add(key)
+            if ev.kind == "contact":
+                det = f"with {ev.other}" + (f", impact {ev.value:.0f}" if ev.value is not None else "")
+            elif ev.kind == "limits":
+                d = ev.detail
+                det = f"{ev.text}: lap {d.get('lap')}, points {d.get('points'):g}" if d.get("points") is not None else ev.text
+            elif ev.kind == "penalty" and ev.detail:
+                d = ev.detail
+                det = f"{d.get('penalty', '')} for {d.get('reason', '')}" + (f", {ev.value:g} s" if ev.value else "")
+            else:
+                det = ev.text
+            rows.append((ev, [_hms(ev.et), RX_KIND_NAME.get(ev.kind, ev.kind), ev.driver, det]))
+        self.events.setRowCount(len(rows))
+        for i, (ev, vals) in enumerate(rows):
+            for j, v in enumerate(vals):
+                self.events.setItem(i, j, _item(v, colour=RX_KIND_COL.get(ev.kind, FG) if j == 1 else FG))
+        _fit(self.events)
+
+
 # ====================================================================== the workspace
 class AnalysisWorkspace(QtWidgets.QTabWidget):
     def __init__(self, root, library: Library, settings: dict, set_lmu_dir, send_reference, copy_setup):
@@ -2129,7 +2368,8 @@ class AnalysisWorkspace(QtWidgets.QTabWidget):
         self.map = TrackMapTab(self.st, settings)
         self.setups = SetupsTab(self.st, copy_setup)
         self.race = RaceSummaryTab(self.st)
+        self.results = ResultsTab(self.st)
         for w, name in ((self.sessions, "Sessions"), (self.stints, "Stints"), (self.laps, "Laps"),
                         (self.map, "Track map"), (self.setups, "Setups"),
-                        (self.race, "Race summary")):
+                        (self.race, "Race summary"), (self.results, "Results")):
             self.addTab(w, name)

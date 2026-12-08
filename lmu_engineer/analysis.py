@@ -62,6 +62,7 @@ class StintTracker:
         self.lane_losses: Dict[str, List[float]] = {}   # stop loss less time stood in the box
         self.default_stint: Dict[str, int] = {}   # laps, from the planner, per class or "*"
         self.prior_loss: Dict[str, float] = {}    # cached per-track loss from earlier sessions
+        self.class_prior: Dict[str, dict] = {}    # per class, from LMU's results files (results_xml.per_lap)
         self.use_fuel = True
 
     def reset(self):
@@ -145,13 +146,23 @@ class StintTracker:
             firsts = [hh.first_len for hh in self.hist.values() if hh.first_len]
             if firsts:
                 return median(firsts), "field first"
-            return (dflt, "default") if dflt else (None, "")
+            return self._history(car.klass, dflt)
         if h is not None and h.stint_lengths:
             return median(h.stint_lengths[-3:]), "car"
         pool = [x for hh in self.hist.values() for x in hh.stint_lengths]
         if pool:
             return median(pool), "field"
-        return (dflt, "default") if dflt else (None, "")
+        return self._history(car.klass, dflt)
+
+    def _history(self, klass, dflt):
+        """Before anything is seen this session: a stint typed in (the setting or the planner) wins, else the
+        class's stints from earlier races (the laps run at this circuit, else what its fuel and VE use allows)."""
+        if dflt:
+            return dflt, "default"
+        pr = self.class_prior.get(klass) or {}
+        if pr.get("stint_laps"):
+            return pr["stint_laps"], "history"
+        return None, ""
 
     def fuel_laps_left(self, car: Car):
         """Laps of fuel left from the game's fuel fraction and the car's observed burn."""

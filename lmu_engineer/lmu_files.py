@@ -62,6 +62,20 @@ for _i, _w in enumerate(WHEELS, 1):
     TRACE_CHANNELS[f"tyre_p_{_w}"] = ("TyresPressure", f"value{_i}", 1.0)
     TRACE_CHANNELS[f"tyre_w_{_w}"] = ("Tyres Wear", f"value{_i}", 1.0)
     TRACE_CHANNELS[f"brake_t_{_w}"] = ("Brakes Temp", f"value{_i}", 1.0)
+    TRACE_CHANNELS[f"brake_core_{_w}"] = ("Brakes Core Temp", f"value{_i}", 1.0)
+    TRACE_CHANNELS[f"brake_thick_{_w}"] = ("Brake Thickness", f"value{_i}", 10.0)   # labelled %, reads as cm
+    TRACE_CHANNELS[f"tyre_carcass_{_w}"] = ("TyresCarcassTemp", f"value{_i}", 1.0)
+    TRACE_CHANNELS[f"tyre_rim_{_w}"] = ("TyresRimTemp", f"value{_i}", 1.0)
+    TRACE_CHANNELS[f"wheel_v_{_w}"] = ("Wheel Speed", f"value{_i}", 3.6)              # m/s -> km/h
+    TRACE_CHANNELS[f"susp_{_w}"] = ("Susp Pos", f"value{_i}", 1000.0)
+    TRACE_CHANNELS[f"ride_{_w}"] = ("RideHeights", f"value{_i}", 1000.0)
+TRACE_CHANNELS.update({
+    "vert_g": ("G Force Vert", "value", 1.0),
+    "steer_torque": ("Steering Shaft Torque", "value", 1.0),
+    "third_f": ("Front3rdDeflection", "value", 1000.0),
+    "third_r": ("Rear3rdDeflection", "value", 1000.0),
+    "gap_next": ("Time Behind Next", "value", -1.0),        # the file holds it negative
+})
 TRACE_FALLBACK = {"Throttle Pos Unfiltered": "Throttle Pos", "Brake Pos Unfiltered": "Brake Pos"}
 # event channels drawn as steps: our key -> (table, scale)
 TRACE_EVENTS = {"gear": ("Gear", 1.0), "tc": ("TCLevel", 1.0), "abs": ("ABSLevel", 1.0),
@@ -383,6 +397,12 @@ class LmuFile:
                         if vals[i] == 0 and moving[i]:
                             vals[i] = vals[i - 1]
                 out[key] = (100.0 + vals * scale) if key == "bias" else vals * scale
+        if "speed" in out:                     # wheel slip from each wheel's surface speed against the car's
+            v = np.maximum(out["speed"], 1.0)
+            for w in WHEELS:
+                wv = out.pop(f"wheel_v_{w}", None)
+                if wv is not None:
+                    out[f"slip_{w}"] = np.where(out["speed"] > 20.0, (wv - v) / v * 100.0, np.nan)
         lat, lon = self.channel("GPS Latitude"), self.channel("GPS Longitude")
         if len(lat[0]) and origin:
             la = np.interp(tg, lat[0], lat[1])

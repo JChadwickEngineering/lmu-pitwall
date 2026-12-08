@@ -4,7 +4,7 @@ Engineer-side pit wall and analysis tool for Le Mans Ultimate. Runs on the engin
 monitor), reading LMU's native `LMU_Data` shared memory. No plugin and no relay from the driver's PC.
 
 Three workspaces, picked from the top bar:
-- **LIVE**: Telemetry and Pit wall, while a session runs.
+- **LIVE**: Telemetry, Pit wall, Timing and Race control, while a session runs.
 - **PLAN**: Race setup, Stint plan and Car setup, before and during a race.
 - **ANALYSIS**: past sessions from LMU's own telemetry files plus the tool's recordings.
 
@@ -54,7 +54,59 @@ The Car box and "Team name contains" sit in the top bar on LIVE only (they do no
 - The table lists the predicted order after the stop, with gaps and each rival's estimated stop.
   - `f`: from the rival's fuel level.
   - `*`: from the field or your planned stint.
+  - `h`: from history: before any stint is seen this session and with *Rivals' stint if unseen* at 0 (a
+    typed stint always wins), the class's stints on this layout in LMU's results files, else the laps its
+    fuel and VE use allows on a full tank (see *Results* below). History counts stints between refuels, so
+    it is about fuel and VE range; a tyre-only or penalty stop does not end one.
 - Stop loss is either manual, or Auto: measured from every stop in the session and saved per track in `tracks.json`.
+- *View*: **Ring**, **Track map** or **Both** side by side (kept in the settings).
+  - The track map is the circuit as the field draws it (the same outline the ring's corners come from, built
+    from every car's world position), with every car at its live position, coloured by class.
+  - Your car is ringed in yellow, team cars in white; numbers show for your class and team cars. Hover over a
+    car for the driver, team and place. *Ring: show all classes* applies to the map too.
+  - It also shows S/F, S1 and S2, corner numbers on the outside of each bend, pit entry (orange) and exit
+    (green), LAST CALL, and the rejoin point with the traffic window as a yellow stretch of track.
+  - Until most of the lap has been seen the map says how much of the outline it has.
+  - Orientation: whether world z points up or down the map depends on the handedness of LMU's world, which no
+    field states. The track model works it out from `mPathLateral` (+ is right of travel): a car right of the
+    field's line has to sit right of it on the map. Until 300 samples settle it the map draws z up; the result
+    is saved in the track file and in the recording, so ANALYSIS draws recorded laps the same way.
+
+## Timing tab
+- A timing screen for your class (or any class, or all): position in class, number, team, driver, laps, gap
+  to the class leader, interval to the car ahead, last and best lap, the three sectors, pit stops and
+  penalties to serve, and a status (PIT, OUT lap, STOP on track, GAR in the garage, DNF, DQ).
+- Sectors fill in as each is completed, from the game's own sector times; until then the previous lap's time
+  shows dimmed. Purple is the class best, green a personal best. A lap whose time the game will not count
+  (track limits) shows struck through in red and counts for no best.
+- Gaps work like timing loops: 400 points round the lap, and the gap is how long ago the car ahead passed the
+  point the car has just passed. More than a lap down shows as +N L.
+- Your car is highlighted in yellow, team cars in white. The S1 S2 S3 boxes turn yellow under a local yellow.
+
+## Race control tab
+- A log of race events, newest first, filtered by type and by cars (your class, all, or team cars):
+  - yellow flag per sector and the sector clear again;
+  - car stopped on track (3 s or more, with sector and lap distance), under green or full-course yellow;
+  - penalty given and served (from each car's count of penalties to serve);
+  - lap time deleted: the game's count-lap flag drops during the lap (usually track limits);
+  - track limits steps, with the steps per penalty, for cars whose telemetry the game sends;
+  - off track, for every car: `mPathLateral` past `mTrackEdge` (the half-width on the car's side) by more than
+    1 m, so all four wheels are out; once per excursion, with the nearest corner, the side and how many times
+    this session. It is not the game's track-limits ruling (some kerbs and run-offs are allowed), so it is
+    reported as off track;
+  - retired, disqualified, new class best lap, and session phase changes (green, chequered and so on).
+- LMU gives no race control messages as text in its shared memory, so every event is read from timing data.
+  Track limits steps are only known for cars with telemetry (your own when driving; as engineer, check with
+  `capture.py` whether the team car's come through).
+- `mSectorFlag` reads 11 for a clear sector and 1 for a yellow (from LMU's own `Sector1/2/3 Flag` recordings in
+  its telemetry files); 2 and 3 show briefly at the start and after the chequered flag and are not yellows.
+
+## Weather tab
+- Track and air temperature, rain, wetness of the racing line (average, driest and wettest point) and cloud
+  through the session, with a line on where it is heading over the last ten minutes: raining and heavier or
+  easing, the track getting wetter or drying (and how fast), track temperature rising or falling, cloud
+  building. Wind and LMU's grip level show when the game gives them. LMU gives no forecast, so this is the
+  trend of what has happened, not a prediction.
 
 ## Analysis workspace
 LMU writes one `.duckdb` file per session into `Le Mans Ultimate/UserData/Telemetry` with every own-car
@@ -124,6 +176,28 @@ and shown as one session.
   average lap. *Copy A into the planned setups* makes it a typed setup on the Car setup tab.
 - **Race summary**: stints, stops and places from a race. Places and gaps after stops need the tool to have
   recorded the field; with only LMU's file the stints are your own car's.
+- **Results**: LMU's results files (`UserData/Log/Results`, next to the telemetry folder), written at the end
+  of every session. They hold what shared memory has for nobody but your own car, for every car and lap:
+  fuel and VE left and used, tyre wear on each corner and the compounds.
+  - *Classification*: places, drivers (from the driver changes), laps, best lap, stops and status.
+  - *Stints and energy*: every car's stints (split at a pit lap with a refuel), average lap, fuel and VE per
+    lap and tyre wear per lap. Your cars (drivers matching your own LMU sessions) are in yellow.
+  - *Race control*: track-limit warnings and points, penalties with the reason, contact with the other car
+    and the impact, damage reports and driver changes. Track limits with no action are hidden by default.
+  - *Class rates*: per class on this layout (track name and length within 2 %, so Bahrain Paddock is kept
+    apart from Bahrain GP), fuel and VE per lap, which runs out first, laps on a full tank,
+    the stint length actually run here and wear per lap, with how many laps they rest on. Rates come from the
+    drop over runs of laps (the file rounds to three decimals) and are per km, so a circuit not raced yet
+    borrows from the others; LIVE uses them as the rivals' stint length before any stint is seen.
+  - The file writes placeholders (fuel 1.0 with nothing used) until it has data for a car, often until its
+    first stop, and some sessions have no fuel data at all; those laps are left out.
+- Extra plots on the Laps tab from LMU's files: brake core temperature, brake disc thickness (brake wear),
+  tyre carcass and rim temperature, wheel slip from each wheel's speed (lock-up negative, wheelspin positive),
+  suspension position and ride height at each corner, third elements, vertical g, steering shaft torque and
+  the gap to the car ahead. The ones shared memory also has (suspension, ride heights, third elements,
+  carcass temperature, vertical g, steering torque) show on LIVE too; the file-only ones are not offered there.
+- VE and SoC: the game may give either as a fraction or as percent. A value over 1 fixes percent for that
+  channel for the session, so a level ending under 1 % is never read as a fraction.
 
 Race reference runs
 - Runs ticked as race reference at the race plan's track feed Race setup: expected fuel and VE use, the
@@ -203,6 +277,9 @@ Excel
 - `check_layout.py`: builds a C++ probe against the SDK header with MSVC and checks every ctypes size and offset (280 checks, all matching).
 - `test_pit.py`: checks the pit prediction against the simulated race.
 - `test_planner.py`: checks the planner arithmetic, the suggestion, stop measurements and the workbook export and import.
+- `test_live.py`: checks live timing (sectors, bests, deleted laps, gaps), race control events (off track
+  included), the sector flag values, the VE scale, map orientation from `mPathLateral` (both ways round),
+  results file parsing and the rival stint fallback, the weather trend, and runs the simulated race through it.
 - `test_analysis.py`: checks reading an LMU telemetry file (built synthetically), run statistics, race
   reference figures, the tool's recording round trip and the race summary.
 
@@ -230,6 +307,14 @@ Excel
 ## Still to check in an online session as engineer
 - Which telemetry the engineer client receives for the team car (run `capture.py --car "<team>"`).
 - Whether `playerVehicleIdx` / `mIsPlayer` is set in the engineer slot.
-- The `mVirtualEnergy` scale.
-- What `mFuelFraction` means for rival cars: it read 85/255 against 50/100 L on an AI car.
+- The `mVirtualEnergy` scale. LMU's own files hold VE as percent (`.duckdb`) and as a fraction (results XML).
+  The tool reads a value over 1 as percent and keeps that scale for the session, so a stint ending under 1 %
+  is not mistaken for a fraction.
+- What `mFuelFraction` means for rival cars: it read 85/255 against 50/100 L on an AI car. The results file's
+  per-lap `fuel` (fraction of the tank) for the same car and lap will settle it.
 - When `mNumPitstops` increments.
+- Live timing and race control:
+  - the order of `mSectorFlag` (read as index 1 = S1, 2 = S2, 0 = S3, like `mSector`); its values are settled;
+  - whether `mCountLapFlag` drops on remote cars when they exceed track limits;
+  - whether `mTrackLimitsSteps` comes through for the team car;
+  - the world axes: now found automatically (Pit wall, Orientation); check the map against LMU's own once.

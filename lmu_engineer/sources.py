@@ -50,6 +50,26 @@ class Car:
     lap_start_et: float = 0.0
     control: int = 2
     n_penalties: int = 0
+    # timing, as the game's scoring gives it: sector times are cumulative from the line (S2 = S1 + S2),
+    # zero or negative when not set
+    cur_s1: float = 0.0
+    cur_s2: float = 0.0
+    last_s1: float = 0.0
+    last_s2: float = 0.0
+    best_s1: float = 0.0             # best first sector of the session
+    best_lap_s1: float = 0.0         # sectors of the best lap (cumulative)
+    best_lap_s2: float = 0.0
+    laps_behind_leader: int = 0
+    # race control
+    flag: int = 0                    # 6 = blue flag shown to this car
+    under_yellow: bool = False
+    count_lap: int = 2               # 0 lap and time not counted, 1 lap counted but not its time, 2 both
+    in_garage: bool = False
+    tl_steps: Optional[int] = None   # track limits steps; only for cars whose telemetry we receive
+    # where the car is across the track (every car): metres from the game's centre path, + to the right,
+    # and the half-width of the track on that side
+    path_lat: float = 0.0
+    track_edge: float = 0.0
 
     @property
     def in_lane(self):
@@ -102,6 +122,15 @@ class Session:
     num_vehicles: int
     time_remaining: float = 0.0
     wetness: float = 0.0
+    sector_flags: tuple = (0, 0, 0)  # local yellow per sector, S1, S2, S3: 1 = yellow, 0 = clear
+    tl_per_penalty: int = 0          # track limits steps that make a penalty (0 = not given)
+    # weather beyond rain, temperatures and average wetness (all 0..1 unless stated)
+    wet_min: float = 0.0             # driest and wettest points of the racing line
+    wet_max: float = 0.0
+    dark_cloud: float = 0.0
+    cloud: float = 0.0               # cloud coverage
+    grip: int = 0                    # mTrackGripLevel, raw
+    wind: float = 0.0                # m/s
 
 
 @dataclass
@@ -173,6 +202,22 @@ def own_from_telem(t) -> Own:
         tyre_wear=[w.mWear for w in W],
         brake_t=[w.mBrakeTemp - 273.15 for w in W] if any(w.mBrakeTemp > 0 for w in W) else [],  # Kelvin in LMU
         compound_f=_s(t.mFrontTireCompoundName), compound_r=_s(t.mRearTireCompoundName))
+
+
+SECTOR_FLAG_YELLOW = 1   # LMU mSectorFlag: 11 = clear, 1 = yellow (from the game's own Sector1/2/3 Flag
+                         # recordings); 2 and 3 show briefly at the start and after the chequered flag
+
+
+def _byte_frac(v) -> float:
+    """A 0..1 fraction from a byte field: read as percent, or as 0..255 when it goes above 100 (scale
+    unconfirmed). A byte cannot hold a fraction, so 1 is 1 %, not 100 %."""
+    v = float(v)
+    return v / 100.0 if v <= 100.0 else v / 255.0
+
+
+def sector_yellow(raw) -> int:
+    """1 when a raw mSectorFlag value means a local yellow, else 0."""
+    return int(int(raw) == SECTOR_FLAG_YELLOW)
 
 
 def own_from_scoring(c: Car, et: float) -> Own:
@@ -325,13 +370,25 @@ class LmuSource:
                 number=car_number(vname), team=team_name(vname),
                 sector={1: 1, 2: 2, 0: 3}.get(v.mSector, 1), fuel_frac=v.mFuelFraction / 255.0,
                 pos=(v.mPos.x, v.mPos.z), lap_start_et=v.mLapStartET, control=v.mControl,
-                n_penalties=v.mNumPenalties))
+                n_penalties=v.mNumPenalties,
+                cur_s1=v.mCurSector1, cur_s2=v.mCurSector2, last_s1=v.mLastSector1, last_s2=v.mLastSector2,
+                best_s1=v.mBestSector1, best_lap_s1=float(v.mBestLapSector1), best_lap_s2=float(v.mBestLapSector2),
+                laps_behind_leader=v.mLapsBehindLeader, flag=v.mFlag, under_yellow=bool(v.mUnderYellow),
+                count_lap=v.mCountLapFlag, in_garage=bool(v.mInGarageStall),
+                tl_steps=int(t.mTrackLimitsSteps) if t is not None else None,
+                path_lat=float(v.mPathLateral), track_edge=float(v.mTrackEdge)))
         ses = Session(
             track=_s(info.mTrackName), session=info.mSession, et=info.mCurrentET,
             end_et=info.mEndET, max_laps=info.mMaxLaps, track_len=L, phase=info.mGamePhase,
             yellow=info.mYellowFlagState, rain=info.mRaining, track_temp=info.mTrackTemp,
             ambient_temp=info.mAmbientTemp, num_vehicles=len(cars),
-            time_remaining=info.mSessionTimeRemaining, wetness=info.mAvgPathWetness)
+            time_remaining=info.mSessionTimeRemaining, wetness=info.mAvgPathWetness,
+            # the game indexes sectors 0 = S3, 1 = S1, 2 = S2, as in mSector
+            sector_flags=tuple(sector_yellow(info.mSectorFlag[i]) for i in (1, 2, 0)),
+            tl_per_penalty=int(info.mTrackLimitsStepsPerPenalty),
+            wet_min=info.mMinPathWetness, wet_max=info.mMaxPathWetness, dark_cloud=info.mDarkCloud,
+            cloud=_byte_frac(info.mCloudCoverage), grip=int(info.mTrackGripLevel),
+            wind=math.sqrt(info.mWind.x ** 2 + info.mWind.y ** 2 + info.mWind.z ** 2))
         player_tel = tel[pidx].mID if (has and 0 <= pidx < len(tel)) else None
 
         def telem(cid, _t=tel_by_id):
@@ -392,6 +449,16 @@ class _SimCar:
         self.speed = 0.0
         self.force_pit = False
         self.rng = rng
+        self.cur_s1 = self.cur_s2 = -1.0          # this lap's sectors (cumulative), -1 until reached
+        self.last_s1 = self.last_s2 = 0.0
+        self.best_s1 = 0.0
+        self.best_lap_s1 = self.best_lap_s2 = 0.0
+        self.count_lap = 2
+        self.penalties = 0
+        self.stopped_left = 0.0                  # seconds left stopped on track (an incident)
+        self.tl_steps = 0
+        self.wide_left = 0.0                     # seconds left off the track (all four wheels out)
+        self.wide_side = 1.0
 
     @property
     def driver(self):
@@ -415,13 +482,21 @@ class MockSource:
     status = "Simulation"
     TEAM = "PitWall Racing"
     PIT_IN, PIT_BOX, PIT_OUT, PIT_V = 5250.0, 5400.0, 250.0, 22.0
+    EDGE = 7.0                               # half-width of the simulated track, m
+    S1_FRAC, S2_FRAC = 0.33, 0.68              # sector lines as a share of the lap
 
     def __init__(self, timescale=1.0, seed=7, track_len=5500.0, engineer=False, dead_remote=False):
         self.L = track_len
+        self.S1, self.S2 = self.S1_FRAC * track_len, self.S2_FRAC * track_len
         self.rng = random.Random(seed)
         self._s, self._x, self._z, self._k, self._vp = _make_track(track_len)
+        # one sample either side of the lap so plain np.interp wraps like period=L without its per-call sort
+        self._sw = np.r_[self._s[-1] - track_len, self._s, self._s[0] + track_len]
+        self._w = {k: np.r_[a[-1], a, a[0]] for k, a in
+                   (("x", self._x), ("z", self._z), ("k", self._k), ("vp", self._vp))}
         self.timescale = timescale
         self.t = 0.0
+        self.cloud, self.rain, self.wet, self.track_temp, self.air_temp = 0.0, 0.0, 0.0, 31.0, 22.0
         self._wall = None
         self.engineer, self.dead_remote = engineer, dead_remote
         r = self.rng
@@ -452,7 +527,11 @@ class MockSource:
         self.track_name = "Simulated Circuit"
 
     def _v(self, c, d):
-        return float(np.interp(d % self.L, self._s, self._vp, period=self.L)) * c.factor
+        return self._at("vp", d) * c.factor
+
+    def _at(self, key, d):
+        """A track profile (x, z, k or vp) at lap distance d, wrapping round the lap."""
+        return float(np.interp(d % self.L, self._sw, self._w[key]))
 
     def request_player_pit(self):
         self.player.force_pit = True
@@ -465,15 +544,40 @@ class MockSource:
         for c in self.cars:
             prev = c.dist
             if c.state == "RUN":
+                if c.stopped_left > 0:                 # stopped on track: a yellow in that sector
+                    c.stopped_left -= dt
+                    c.speed = 0.0
+                    continue
+                c.wide_left = max(0.0, c.wide_left - dt)
+                if c is not self.player and c.dist > L and c.rng.random() < dt / 12000.0:
+                    c.stopped_left = c.rng.uniform(15.0, 40.0)
                 v = self._v(c, c.dist)
                 c.speed = v
                 c.dist += v * dt
                 lb, la = int(prev // L), int(c.dist // L)
+                m0, m1 = prev % L, c.dist % L
+                if la == lb and m0 < self.S1 <= m1 and c.dist > 0:
+                    c.cur_s1 = self.t - c.lap_start_t
+                    if c.best_s1 <= 0 or c.cur_s1 < c.best_s1:
+                        c.best_s1 = c.cur_s1
+                if la == lb and m0 < self.S2 <= m1 and c.dist > 0:
+                    c.cur_s2 = self.t - c.lap_start_t
+                if la == lb and c.count_lap == 2 and c.dist > L and c.rng.random() < dt / 1800.0:
+                    c.count_lap = 1                   # off the track: this lap's time will not count
+                    c.wide_left, c.wide_side = 1.5, c.rng.choice((-1.0, 1.0))
+                    if c is self.player:
+                        c.tl_steps += 1
+                if c.dist > L and c.rng.random() < dt / 9000.0:
+                    c.penalties += 1
                 if la > lb and la >= 1:
                     c.last_lap = self.t - c.lap_start_t if la > 1 else 0.0
+                    c.last_s1, c.last_s2 = c.cur_s1, c.cur_s2
                     c.lap_start_t = self.t
-                    if c.last_lap > 0 and (c.best_lap == 0 or c.last_lap < c.best_lap):
+                    if c.last_lap > 0 and c.count_lap == 2 and (c.best_lap == 0 or c.last_lap < c.best_lap):
                         c.best_lap = c.last_lap
+                        c.best_lap_s1, c.best_lap_s2 = c.last_s1, c.last_s2
+                    c.cur_s1 = c.cur_s2 = -1.0
+                    c.count_lap = 2
                 m0, m1 = prev % L, c.dist % L
                 if m0 < self.PIT_IN <= m1:
                     stint = self._laps(c) - c.laps_at_exit
@@ -493,6 +597,7 @@ class MockSource:
                 if c.svc_left <= 0:
                     c.state = "LANE_OUT"
                     c.n_stops += 1
+                    c.penalties = max(0, c.penalties - 1)
                     c.driver_i += 1
                     if c is self.player:
                         self._own_fuel, self._own_ve, self._tyre_wear = 92.0, 100.0, 0.0
@@ -502,13 +607,25 @@ class MockSource:
                 lb, la = int(prev // L), int(c.dist // L)
                 if la > lb:
                     c.last_lap = self.t - c.lap_start_t
+                    c.last_s1, c.last_s2 = c.cur_s1, c.cur_s2
+                    c.cur_s1 = c.cur_s2 = -1.0
                     c.lap_start_t = self.t
                 if self.PIT_OUT <= c.dist % L < self.PIT_IN - 500:
                     c.state = "RUN"
                     c.laps_at_exit = self._laps(c)
             if c is self.player:
                 self._own_step(dt)
+        self._weather_step(dt)
         self.t += dt
+
+    def _weather_step(self, dt):
+        """A slow cloud cycle with a shower at its darkest, so the weather view has something to show."""
+        self.cloud = 0.5 + 0.48 * math.sin(2 * math.pi * self.t / 7200.0 - 0.6)
+        self.rain = min(1.0, max(0.0, (self.cloud - 0.82) / 0.12))
+        dry = 0.00012 * (1.0 - self.rain) * (1.0 - self.cloud * 0.6)
+        self.wet = min(1.0, max(0.0, self.wet + (0.0009 * self.rain - dry) * dt))
+        self.track_temp = 33.0 - 9.0 * self.cloud - 6.0 * self.wet
+        self.air_temp = 23.0 - 3.0 * self.cloud
 
     def advance(self, dt, step=0.05):
         n = max(1, int(math.ceil(dt / step)))
@@ -528,23 +645,40 @@ class MockSource:
     def close(self):
         pass
 
-    def _xz(self, d):
+    def _xz(self, d, lat=0.0):
+        """World x, z at lap distance d, lat metres right of the centre path. The simulated world is
+        left-handed like LMU's (y up): seen from above with x to the right, z points up, so left of
+        travel is the tangent turned anticlockwise."""
         d = d % self.L
-        return (float(np.interp(d, self._s, self._x, period=self.L)),
-                float(np.interp(d, self._s, self._z, period=self.L)))
+        x, z = self._at("x", d), self._at("z", d)
+        if lat:
+            x2, z2 = self._at("x", d + 2.0), self._at("z", d + 2.0)
+            tx, tz = x2 - x, z2 - z
+            n = math.hypot(tx, tz) or 1.0
+            x, z = x + lat * tz / n, z - lat * tx / n          # right = tangent turned clockwise
+        return x, z
 
     def snapshot(self) -> Snapshot:
         L = self.L
         if self.t - self._sc_t >= 0.2:       # scoring at 5 Hz like the game
             self._sc_t = self.t
-            self._sc = {c.id: (c.dist, c.state, c.speed, self._laps(c), c.lap_start_t) for c in self.cars}
+            self._sc = {c.id: (c.dist, c.state, c.speed, self._laps(c), c.lap_start_t,
+                               (c.cur_s1, c.cur_s2, c.last_s1, c.last_s2, c.best_s1, c.best_lap_s1, c.best_lap_s2,
+                                c.count_lap, c.penalties, c.tl_steps)) for c in self.cars}
         order = sorted(self.cars, key=lambda c: -self._sc[c.id][0])
         lead = self._sc[order[0].id][0] / L
         cars = []
+        flags = [0, 0, 0]
+        for c in self.cars:
+            if c.stopped_left > 0:
+                flags[{1: 0, 2: 1, 3: 2}[self._sector(c.dist % L)]] = 1
         for place, c in enumerate(order, 1):
-            d, state, spd, laps, lst = self._sc[c.id]
+            d, state, spd, laps, lst, tm = self._sc[c.id]
+            cs1, cs2, ls1, ls2, bs1, bl1, bl2, cnt, pen, tl = tm
             ld = max(0.0, d % L if d >= 0 else 0.0)
             stint = laps - c.laps_at_exit if state == "RUN" else 0
+            lat = (c.wide_side * (self.EDGE + 2.0) if c.wide_left > 0
+                   else 3.0 * math.sin(ld / 140.0 + c.id))     # + right of the centre path
             tgt = c.first_stint if c.n_stops == 0 else c.stint_len
             ff = max(0.02, 1.0 - (stint + ld / L) / (tgt + 1.2))
             cars.append(Car(
@@ -555,13 +689,24 @@ class MockSource:
                 gap_leader=max(0.0, (lead - d / L) * 100.0), speed=spd,
                 is_player=(c is self.player) and not self.engineer,
                 est_lap=L / 55.0 / c.factor, pit_lap_dist=self.PIT_BOX, number=c.number, team=c.team,
-                sector=1 if ld < 0.33 * L else (2 if ld < 0.68 * L else 3), fuel_frac=ff,
-                pos=self._xz(ld), lap_start_et=lst, control=0 if c is self.player and not self.engineer else 2))
-        ses = Session(self.track_name, 10, self.t, 6 * 3600.0, 0, L, 5, 0, 0.0, 31.0, 22.0, len(cars),
-                      time_remaining=6 * 3600.0 - self.t)
+                sector=self._sector(ld), fuel_frac=ff,
+                pos=self._xz(ld, lat), lap_start_et=lst, control=0 if c is self.player and not self.engineer else 2,
+                n_penalties=pen, cur_s1=cs1, cur_s2=cs2, last_s1=ls1, last_s2=ls2, best_s1=bs1,
+                best_lap_s1=bl1, best_lap_s2=bl2,
+                laps_behind_leader=max(0, int(math.floor(lead - d / L))) if d > 0 else 0,
+                under_yellow=bool(flags[self._sector(ld) - 1]), count_lap=cnt,
+                tl_steps=tl if c is self.player else None, path_lat=lat, track_edge=self.EDGE))
+        ses = Session(self.track_name, 10, self.t, 6 * 3600.0, 0, L, 5, 0, self.rain, self.track_temp,
+                      self.air_temp, len(cars),
+                      time_remaining=6 * 3600.0 - self.t, sector_flags=tuple(flags), tl_per_penalty=4,
+                      wetness=self.wet, wet_min=self.wet * 0.7, wet_max=min(1.0, self.wet * 1.3),
+                      dark_cloud=max(0.0, self.cloud - 0.5) * 2, cloud=self.cloud, grip=0, wind=4.0)
         own = self._own()
         return Snapshot(ses, cars, lambda cid, _o=own: _o if cid == self.player.id else None,
                         None if self.engineer else self.player.id)
+
+    def _sector(self, ld):
+        return 1 if ld < self.S1 else (2 if ld < self.S2 else 3)
 
     def _own_step(self, dt):
         c = self.player
@@ -580,7 +725,7 @@ class MockSource:
         self._own_t = self.t
         a = (v - self._prev_v) / dt if c.state == "RUN" else 0.0
         self._prev_v = v
-        k = float(np.interp(d, self._s, self._k, period=L))
+        k = self._at("k", d)
         run = c.state == "RUN"
         brake = float(np.clip(-a / 25.0, 0, 1)) if (run and a < -2.0) else 0.0
         thr = (1.0 if a > 0.3 else float(np.clip(0.35 + a * 0.2, 0, 1))) if (run and a >= -2.0) else 0.0

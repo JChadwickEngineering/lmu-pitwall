@@ -24,8 +24,10 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 import analysis
 import channels
+import live_timing as LT
 import lmu_files
 import planner as P
+import results_xml as RX
 import session_analysis as SA
 import sources
 from analysis_ui import AnalysisWorkspace
@@ -33,6 +35,7 @@ from excel_link import ExcelLink
 from library import Library, norm_track
 from recorder import SessionRecorder
 from planner_ui import CarSetupTab, PlannerHub, RaceSetupTab, StintPlanTab
+from live_ui import LiveMap, RaceControlTab, TimingTab, WeatherTab
 from ring import Ring
 from track import TrackModel
 
@@ -53,7 +56,8 @@ DEFAULTS = {"mode": "observed", "lane_loss": 25.0, "service": 35.0, "assume_due"
             "default_stint": 0, "t_ref": 0.0, "window": 12.0, "other_classes": False, "log": True,
             "plots": channels.DEFAULT_PLOTS, "ref_mode": analysis.REF_DRIVER, "team": "",
             "ring_all": False, "last_call_s": 5.0, "marker_s": 30.0, "use_fuel": True,
-            "excel_live": True, "excel_book": "", "lmu_dir": lmu_files.DEFAULT_DIR}
+            "excel_live": True, "excel_book": "", "lmu_dir": lmu_files.DEFAULT_DIR,
+            "pit_view": "ring"}
 
 
 def fmt_time(t):
@@ -102,6 +106,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.line = analysis.LineLogger()
         self.trackm = TrackModel(TRACKDIR)
         self.health = channels.ChannelHealth()
+        self.board = LT.TimingBoard()             # live timing: sectors, laps, bests per class
+        self.rc = LT.RaceControl()                # race events read from the timing data
+        self.weather = LT.WeatherLog()
+        self._ses_id = None
         self.excel = ExcelLink()
         self.snap = None
         self.me = None
@@ -171,6 +179,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.live_ws = QtWidgets.QTabWidget()
         self.live_ws.addTab(self._build_telemetry(), "Telemetry")
         self.live_ws.addTab(self._build_pit(), "Pit wall")
+        self.timing_tab = TimingTab(self.colour)
+        self.rc_tab = RaceControlTab()
+        self.live_ws.addTab(self.timing_tab, "Timing")
+        self.live_ws.addTab(self.rc_tab, "Race control")
+        self.weather_tab = WeatherTab()
+        self.live_ws.addTab(self.weather_tab, "Weather")
         self.plan_ws = QtWidgets.QTabWidget()
         self.race_tab = RaceSetupTab(self.hub, self._build_excel_box())
         self.plan_tab = StintPlanTab(self.hub)
@@ -254,7 +268,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ch_btn = QtWidgets.QPushButton("Channels")
         menu = QtWidgets.QMenu(self)
         self.plot_actions = {}
-        for pid, title, *_ in channels.PLOTS:
+        for pid, title, *_ in channels.LIVE_PLOTS:
             a = menu.addAction(title)
             a.setCheckable(True)
             a.setChecked(pid in self.s["plots"])
@@ -292,12 +306,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.laps.ref_mode = self.s["ref_mode"]
 
     def _plots_changed(self):
-        self.s["plots"] = [pid for pid in channels.PLOT_IDS if self.plot_actions[pid].isChecked()]
+        self.s["plots"] = [pid for pid in channels.LIVE_PLOT_IDS if self.plot_actions[pid].isChecked()]
         self._rebuild_plots(force=True)
 
     def _visible_plots(self):
         out = []
-        for pid, title, unit, chans, step, yr, _ in channels.PLOTS:
+        for pid, title, unit, chans, step, yr, _ in channels.LIVE_PLOTS:
             if pid not in self.s["plots"]:
                 continue
             live = [(k, c) for k, c in chans if self.health.alive(k)]
@@ -388,6 +402,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 p.getViewBox().setLimits(yMin=yr[0], yMax=yr[1])
 
     def _draw_corners(self):
+        self.rc.corners = list(self.trackm.corners)       # race control names the corner a car went off at
         if not getattr(self, "plots", None):
             return
         for p, it in self._corner_items:
@@ -413,8 +428,33 @@ class MainWindow(QtWidgets.QMainWindow):
         self.headline.setStyleSheet("font-size:16px; padding:4px;")
         self.headline.setWordWrap(True)
         left.addWidget(self.headline)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("View"))
+        self.view_btns = QtWidgets.QButtonGroup(w)
+        self.view_btns.setExclusive(True)
+        for key, name, tip in (("ring", "Ring", "The pit window ring"),
+                               ("map", "Track map", "The live track map with every car at its position"),
+                               ("both", "Both", "Ring and track map side by side")):
+            b = QtWidgets.QPushButton(name)
+            b.setMinimumWidth(96)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.setStyleSheet("QPushButton { padding:4px 14px; } "
+                            "QPushButton:checked { background:#1d3a52; color:#ffffff; font-weight:bold; }")
+            b.setChecked(self.s["pit_view"] == key)
+            b.setProperty("view", key)
+            self.view_btns.addButton(b)
+            row.addWidget(b)
+        self.view_btns.buttonClicked.connect(lambda b: self._set_pit_view(b.property("view")))
+        row.addStretch(1)
+        left.addLayout(row)
+        views = QtWidgets.QHBoxLayout()
         self.ring = Ring()
-        left.addWidget(self.ring, 1)
+        self.live_map = LiveMap()
+        views.addWidget(self.ring, 1)
+        views.addWidget(self.live_map, 1)
+        left.addLayout(views, 1)
+        self._set_pit_view(self.s["pit_view"])
         lay.addLayout(left, 3)
         right = QtWidgets.QVBoxLayout()
         box = QtWidgets.QGroupBox("Stop time loss")
@@ -470,6 +510,15 @@ class MainWindow(QtWidgets.QMainWindow):
         holder.setMaximumWidth(620)
         lay.addWidget(holder, 2)
         return w
+
+    def _set_pit_view(self, key):
+        """Ring, live track map or both on the Pit wall tab."""
+        key = key if key in ("ring", "map", "both") else "ring"
+        self._set("pit_view", key)
+        for b in self.view_btns.buttons():
+            b.setChecked(b.property("view") == key)
+        self.ring.setVisible(key in ("ring", "both"))
+        self.live_map.setVisible(key in ("map", "both"))
 
     # ------------------------------------------------------------------ Excel live write (backup)
     def _build_excel_box(self):
@@ -593,8 +642,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.snap = snap
         if snap.session.track != self.track:
             self._track_changed(snap)
+        if snap.session.session != self._ses_id:
+            self._ses_id = snap.session.session      # a new session: timing and race control start again
+            self.board.reset()
+            self.rc.reset()
+            self.weather.reset()
         self.tracker.update(snap)
         self.trackm.update(snap)
+        if self.tick % 3 == 0:
+            self.board.update(snap)
+            self.rc.update(snap, self.board)
+            self.weather.update(snap.session)
         n = sum(len(v) for v in self.tracker.losses.values())
         if n != self.n_losses:
             self.n_losses = n
@@ -622,6 +680,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_cursor()
         if self.tick % 6 == 0:
             self._update_pit(snap, me)
+        if self.tick % 15 == 0 and self.ws.currentWidget() is self.live_ws:
+            cur = self.live_ws.currentWidget()
+            team = self._team_ids(snap) | ({me.id} if me is not None else set())
+            if cur is self.timing_tab:
+                self.timing_tab.refresh(self.board, snap, me, team)
+            elif cur is self.rc_tab:
+                self.rc_tab.refresh(self.rc, snap, me, team)
+            elif cur is self.weather_tab:
+                self.weather_tab.refresh(self.weather, snap.session)
         if self.tick % 9 == 0:
             self._update_telemetry(me, own)
         if self.tick % 30 == 0:
@@ -645,6 +712,9 @@ class MainWindow(QtWidgets.QMainWindow):
         L = snap.session.track_len
         prof = self.profiles.get(self.track, {})
         self.tracker.reset()
+        self.board.reset()
+        self.rc.reset()
+        self.weather.reset()
         self.laps.reset(L)
         if getattr(self, "plots", None):
             self._xr = (L, self._plot_sig)
@@ -653,6 +723,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.health.reset()
         self.tracker.prior_loss = dict(prof.get("loss", {}))
         self.trackm.load(self.track, L)
+        self._z_meta = None
+        channels.reset_scales()                     # VE and SoC scales are found again for each session
+        self.tracker.class_prior = {}
+        if not self.headless:
+            try:
+                self.tracker.class_prior = RX.priors_for(self.track, L, RX.folder_from_telemetry(self.s.get("lmu_dir")))
+            except Exception as e:                    # the results folder is optional
+                print("results files:", e)
         self.n_losses = 0
         self._ref_loaded_for = None
         self._draw_corners()
@@ -825,7 +903,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if alive("water") or alive("oil"):
             head("ENGINE")
             line(f"Water {fnum(ch.get('water'))} C   oil {fnum(ch.get('oil'))} C")
-        hidden = [channels.CHANNELS[k][0] for pid, _t, _u, chans, *_ in channels.PLOTS if pid in self.s["plots"]
+        hidden = [channels.CHANNELS[k][0] for pid, _t, _u, chans, *_ in channels.LIVE_PLOTS if pid in self.s["plots"]
                   for k, _c in chans if not self.health.alive(k)]
         if hidden:
             head("HIDDEN (no data for this car)")
@@ -870,9 +948,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self.track_lbl.setText(f"Outline {tm.coverage() * 100:.0f}%, {len(tm.corners)} corners"
                                + (" (from track file)" if tm.corners_from_file else " (auto)")
                                + (f", pit entry {tm.pit_entry():.0f} m" if tm.pit_entry() is not None else ""))
+        ox, oz, _ok = tm.outline()
+        mapkw = dict(L=snap.session.track_len, outline_x=ox, outline_z=oz, coverage=tm.coverage(), cars=snap.cars,
+                     colour=self.colour, team_ids=self._team_ids(snap), all_classes=self.s["ring_all"],
+                     sectors=tm.sectors(), corners=tm.corners, pit_entry=tm.pit_entry(), pit_exit=tm.pit_exit(),
+                     z_sign=tm.z_sign)
+        zs = tm.z_sign_found()
+        if zs is not None and zs != getattr(self, "_z_meta", None):
+            self._z_meta = zs
+            self.rec.set_meta("z_sign", zs)
         if me is None:
             self.headline.setText("No car selected. Pick one at the top, or type your team name.")
             self.ring.set_state()
+            if self.live_map.isVisible():
+                self.live_map.set_state(**mapkw, me=None)
             return
         L = snap.session.track_len
         t_ref = self._t_ref(me)
@@ -899,6 +988,10 @@ class MainWindow(QtWidgets.QMainWindow):
                             all_classes=self.s["ring_all"], window=self.s["window"], marker_s=self.s["marker_s"],
                             sectors=tm.sectors(), corners=tm.corners, pit_entry=pe, pit_exit=tm.pit_exit(),
                             last_call=None if in_stop else last_call, in_stop=in_stop)
+        if self.live_map.isVisible():
+            mapkw["team_ids"] = team
+            self.live_map.set_state(**mapkw, me=me, rj=rj, t_ref=t_ref, window=self.s["window"],
+                                    last_call=None if in_stop else last_call)
         d = rj.lost
         if in_stop:
             self.headline.setText(
@@ -949,7 +1042,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if wdw is None:
                     stop = "?"
                 else:
-                    stop = f"{wdw[1]:+.1f} laps" + (" f" if wdw[2] == "fuel" else (" *" if wdw[2] in ("default", "field", "field first") else ""))
+                    stop = f"{wdw[1]:+.1f} laps" + (" f" if wdw[2] == "fuel" else (" *" if wdw[2] in ("default", "field", "field first") else (" h" if wdw[2] == "history" else "")))
                 vals = [f"P{pos}" if pos else c.klass, f"#{c.number}" + (f"  {r[3]}" if r[3] else ""), c.code,
                         f"{r[1]:+.1f}", f"{r[2]:+.1f}", "-" if stn is None else str(stn), stop]
                 col = self.colour(c.klass)
@@ -1105,12 +1198,15 @@ def main():
             win.step()
         win.trackm.detect_corners()
         win._draw_corners()
-        shots = [(win.live_ws, 0, "telemetry"), (win.live_ws, 1, "pit"), (win.plan_ws, 0, "race_setup"),
-                 (win.plan_ws, 1, "stint_plan"), (win.plan_ws, 2, "car_setup")]
+        shots = [(win.live_ws, 0, "telemetry"), (win.live_ws, 1, "pit"), (win.live_ws, 1, "pit_both"),
+                 (win.live_ws, 1, "pit_map"), (win.live_ws, 2, "timing"), (win.live_ws, 3, "race_control"),
+                 (win.live_ws, 4, "weather"), (win.plan_ws, 0, "race_setup"), (win.plan_ws, 1, "stint_plan"), (win.plan_ws, 2, "car_setup")]
         for ws, i, name in shots:
             win.ws.setCurrentWidget(ws)
             ws.setCurrentIndex(i)
-            for _ in range(10):
+            if ws is win.live_ws and i == 1:
+                win._set_pit_view({"pit": "ring", "pit_both": "both", "pit_map": "map"}[name])
+            for _ in range(16):                       # the LIVE side tabs refresh every 15 ticks
                 src.advance(0.05)
                 win.step()
             app.processEvents()

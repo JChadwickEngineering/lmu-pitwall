@@ -78,7 +78,7 @@ class SessionRecorder:
         c.execute("create table own_laps (et real, id int, lap int, time real, kind text, stint int, driver text, "
                   "fuel real, ve real, wear_fl real, wear_fr real, wear_rl real, wear_rr real, compound text, "
                   "track_t real)")
-        self.own_cols = ["et", "id", "lap", "dist", "x", "z"] + OWN_KEYS
+        self.own_cols = ["et", "id", "lap", "dist", "x", "z", "lateral", "edge"] + OWN_KEYS
         c.execute("create table own (" + ", ".join(f'"{k}" real' for k in self.own_cols) + ")")
         c.execute("create index field_et on field (et)")
         meta = {"version": "1", "track": s.track, "track_len": s.track_len, "session": s.session,
@@ -150,7 +150,8 @@ class SessionRecorder:
                            (own.compound_f if own is not None else ""), s.track_temp))
             if own is not None and own.source == "telemetry" and not me.is_player and et - self.t_own >= 1.0 / OWN_HZ:
                 self.t_own = et
-                vals = [et, me.id, own.lap_number, round(me.lap_dist, 1), me.pos[0], me.pos[1]]
+                vals = [et, me.id, own.lap_number, round(me.lap_dist, 1), me.pos[0], me.pos[1],
+                        round(getattr(me, "path_lat", 0.0), 2), round(getattr(me, "track_edge", 0.0), 2)]
                 vals += [own.ch.get(k) for k in OWN_KEYS]
                 vals = [None if (isinstance(v, float) and math.isnan(v)) else v for v in vals]
                 c.execute("insert into own values (" + ",".join("?" * len(vals)) + ")", vals)
@@ -230,6 +231,7 @@ def own_trace(path, lap: dict, L: float, step=2.0):
         cur = db.execute("select * from own where et >= ? and et <= ? order by et", (lap["t0"] - 0.2, lap["t1"] + 0.2))
         cols = [d[0] for d in cur.description]
         rows = cur.fetchall()
+        zs = dict(db.execute("select key, value from meta").fetchall()).get("z_sign")
     finally:
         db.close()
     if len(rows) < 20 or L <= 0:
@@ -262,13 +264,15 @@ def own_trace(path, lap: dict, L: float, step=2.0):
     grid = np.arange(0.0, L, step)
     tg = np.interp(grid, d, t, left=np.nan, right=np.nan)
     out = {"d": grid, "t": tg - t_line}
-    for k in OWN_KEYS + ["x", "z"]:
+    for k in OWN_KEYS + ["x", "z", "lateral", "edge"]:
+        if k not in col:
+            continue                      # older recordings have no lateral or edge
         v = a[:, col[k]]
         ok = ~np.isnan(v)
         if ok.sum() >= 2:
             out[k] = np.interp(tg, ts[ok], v[ok])
-    if "z" in out:                        # world z grows towards the viewer; map north = -z
-        out["y"] = -out.pop("z")
+    if "z" in out:                        # map y: world z, flipped if the track model found the world mirrored
+        out["y"] = out.pop("z") * (-1.0 if zs in ("-1", -1) else 1.0)
     return out
 
 
