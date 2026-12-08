@@ -99,6 +99,12 @@ def track_file_corners(root, track, L):
     return [(float(t["dist"]), str(t["label"])) for t in j.get("turns", []) if t.get("label")]
 
 
+def turn_number(label: str) -> str:
+    """T11 -> 11; any other label as it is."""
+    m = re.fullmatch(r"[Tt](\d+)", label or "")
+    return m.group(1) if m else (label or "")
+
+
 _CIRCUITS: Optional[list] = None
 
 
@@ -212,11 +218,13 @@ class AnalysisState(QtCore.QObject):
         return next((str(t[2]) for t in c["turns"] if len(t) > 2 and t[1] == label), "") if c else ""
 
     def corner_labels(self, entry: Entry, tr: Optional[dict] = None):
-        """corners() as shown: turn numbers, or the corner's name where known when Corner names is on."""
-        cs = self.corners(entry, tr)
-        if not self.s["an_corner_names"]:
-            return cs
-        return [(d, self.corner_name(entry, lab) or lab) for d, lab in cs]
+        """corners() as shown: the turn number alone (11, not T11), or the corner's name where known when
+        Corner names is on."""
+        out = []
+        for d, lab in self.corners(entry, tr):
+            name = self.corner_name(entry, lab) if self.s["an_corner_names"] else ""
+            out.append((d, name or turn_number(lab)))
+        return out
 
     def set_names(self, on: bool):
         if bool(on) != bool(self.s["an_corner_names"]):
@@ -744,6 +752,7 @@ TICK_STYLE = ("QTableWidget::indicator { width: 13px; height: 13px; border: 1px 
 class LapSelector(QtWidgets.QWidget):
     """A session's laps with sectors, lap time and delta to the fastest lap; tick Selected to compare a lap.
     The number in Selected is the order ticked: 1 is the baseline (red), 2 blue, 3 green."""
+    width_changed = QtCore.pyqtSignal(int)
 
     def __init__(self, st: AnalysisState, extra: Optional[QtWidgets.QWidget] = None):
         super().__init__()
@@ -755,7 +764,7 @@ class LapSelector(QtWidgets.QWidget):
         self.session = QtWidgets.QComboBox()
         self.session.setToolTip("The session whose laps are listed; laps from several sessions can be compared")
         self.session.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.session.setMinimumContentsLength(30)
+        self.session.setMinimumContentsLength(12)
         self.session.currentIndexChanged.connect(self._session_picked)
         row.addWidget(self.session, 1)
         for text, fn in (("Best lap", self._best), ("Clear", lambda: self.st.clear_laps())):
@@ -782,15 +791,9 @@ class LapSelector(QtWidgets.QWidget):
         self.laps = _table(["Lap #", "Sector 1", "Sector 2", "Sector 3", "Laptime", "Delta to FL", "Selected"])
         self.laps.itemChanged.connect(self._lap_ticked)
         self.laps.setStyleSheet(TICK_STYLE)
+        self.laps.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        _fit(self.laps)
         lay.addWidget(self.laps, 1)
-        self.legend = QtWidgets.QLabel(
-            f"<span style='color:{PURPLE}'>Purple</span> session best, <span style='color:{GREEN}'>green</span> "
-            f"faster than lap 1, white slower, grey not a timed lap. Selected 1 is the baseline (red), 2 blue, "
-            f"3 green.")
-        self.legend.setTextFormat(QtCore.Qt.RichText)
-        self.legend.setWordWrap(True)
-        self.legend.setStyleSheet(f"color:{DIM};")
-        lay.addWidget(self.legend)
         self.lap_note = QtWidgets.QLabel("")
         self.lap_note.setStyleSheet(f"color:{AMBER};")
         self.lap_note.hide()
@@ -799,6 +802,19 @@ class LapSelector(QtWidgets.QWidget):
         st.session_changed.connect(self._session_changed)
         st.laps_changed.connect(self._fill_laps)
         self._sessions()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        _fit(self.laps)                         # column widths measured while hidden run wide
+        self._fit_width()
+
+    def _fit_width(self):
+        """Tell the Laps tab how wide the lap table is, so the left column is exactly that wide."""
+        t = self.laps
+        t.setColumnWidth(t.columnCount() - 1, 74)
+        sb = 14                                               # the theme's scroll bar, when there is one
+        w = sum(t.columnWidth(c) for c in range(t.columnCount())) + sb + 2 * t.frameWidth()
+        self.width_changed.emit(max(w, self.layout().itemAt(0).minimumSize().width()))
 
     def _hide_toggled(self, on):
         self.st.s["an_hide_invalid"] = bool(on)
@@ -895,6 +911,7 @@ class LapSelector(QtWidgets.QWidget):
                     it.setFont(f)
                 self.laps.setItem(i, 6, it)
             _fit(self.laps)
+            self._fit_width()
         finally:
             self._loading = False
 
@@ -939,48 +956,26 @@ def _xy_at(tr, d):
     return None if (math.isnan(x) or math.isnan(y)) else (x, y)
 
 
-def _cross(tr, d, half=70.0):
-    """End points of a line across the track at lap distance d, square to the direction of travel."""
-    ok = ~(np.isnan(tr["x"]) | np.isnan(tr["y"]))
-    if ok.sum() < 2:
-        return None
-    dv, xv, yv = tr["d"][ok], tr["x"][ok], tr["y"][ok]
-    d0, d1 = float(dv[0]), float(dv[-1])
-    at = lambda q: (float(np.interp(q, dv, xv)), float(np.interp(q, dv, yv)))
-    c = at(min(max(d, d0), d1))
-    a = at(max(min(max(d, d0), d1) - 8.0, d0))
-    b = at(min(max(d, d0) + 8.0, d1))
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    n = math.hypot(dx, dy)
-    if n < 1e-6:
-        return None
-    nx, ny = -dy / n * half, dx / n * half
-    return (c[0] - nx, c[1] - ny), (c[0] + nx, c[1] + ny)
-
-
 SECTOR_COL = "#ffd24a"
 
 
-def _merge_corners(cs, gap):
-    """Corners closer than gap metres share one label (T8-10, Bus Stop/Bus Stop 2) so labels do not overlap."""
-    out = []
-    for d, lab in sorted(cs):
-        if out and d - out[-1][2] < gap:
-            out[-1][1].append(lab)
-            out[-1][2] = d
-        else:
-            out.append([d, [lab], d])
-    res = []
-    for d0, labs, d1 in out:
-        if len(labs) == 1:
-            res.append(((d0 + d1) / 2, labs[0]))
-        elif all(re.fullmatch(r"T\d+", x) for x in labs):
-            res.append(((d0 + d1) / 2, f"{labs[0]}-{labs[-1][1:]}"))
-        else:
-            first = labs[0]
-            rest = [x for x in labs[1:] if not x.startswith(first)]
-            res.append(((d0 + d1) / 2, "/".join([first] + rest)))
-    return res
+def _geometry(tr, d):
+    """((x, y), left normal, turn sign) at lap distance d: + for a left-hand bend, - for a right."""
+    ok = ~(np.isnan(tr["x"]) | np.isnan(tr["y"]))
+    if ok.sum() < 3:
+        return None
+    dv, xv, yv = tr["d"][ok], tr["x"][ok], tr["y"][ok]
+    lo, hi = float(dv[0]), float(dv[-1])
+    at = lambda q: np.array([np.interp(min(max(q, lo), hi), dv, xv), np.interp(min(max(q, lo), hi), dv, yv)])
+    c = at(d)
+    t = at(d + 8.0) - at(d - 8.0)
+    n = float(np.hypot(*t))
+    if n < 1e-6:
+        return None
+    t = t / n
+    a, b = at(d) - at(d - 25.0), at(d + 25.0) - at(d)
+    turn = float(a[0] * b[1] - a[1] * b[0])
+    return (float(c[0]), float(c[1])), (-float(t[1]), float(t[0])), turn
 
 
 def _sector_names(sd):
@@ -1097,6 +1092,12 @@ class LapMap(QtWidgets.QWidget):
                 w.hide()
         self.map = MapView()
         self.map.clicked.connect(self._clicked)
+        self._labels, self._track_pts = [], np.zeros((0, 2))
+        self._relabel = QtCore.QTimer(self)
+        self._relabel.setSingleShot(True)
+        self._relabel.setInterval(30)
+        self._relabel.timeout.connect(self._place_labels)
+        self.map.getViewBox().sigRangeChanged.connect(lambda *_a: self._relabel.start())
         lay.addWidget(self.map, 1)
         self.info = QtWidgets.QLabel("")
         self.info.setWordWrap(True)
@@ -1174,29 +1175,86 @@ class LapMap(QtWidgets.QWidget):
                 continue
             self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
         e0 = self.st.entry(lt[0][1])
+        self._labels = []
         for d, lab in (_sector_names(self.st.sectors(e0)) if e0 else []):
-            seg = _cross(ref, d)
-            if seg is None:
+            geo = _geometry(ref, d)
+            if geo is None:
                 continue
             col = "#ffffff" if d == 0.0 else SECTOR_COL
-            (x0, y0), (x1, y1) = seg
-            self.map.plot([x0, x1], [y0, y1], pen=pg.mkPen(col, width=5))
-            t = pg.TextItem(lab, color=col, anchor=(0, 0.5), fill=pg.mkBrush(5, 7, 10, 200))
-            t.setPos(x1, y1)
+            line = self.map.plot([], [], pen=pg.mkPen(col, width=4))
+            t = pg.TextItem(lab, color=col, anchor=(0.5, 0.5))
             self.map.addItem(t)
-        L_map = float(ref["d"][-1])
-        for d, lab in _merge_corners(self.st.corner_labels(e0, ref) if e0 else [], max(130.0, L_map * 0.025)):
-            p = _xy_at(ref, d)
-            if p:
-                t = pg.TextItem(lab, color="#ffffff", anchor=(0.5, 1.5))
-                t.setPos(*p)
-                self.map.addItem(t)
+            self._labels.append({"geo": geo, "text": lab, "item": t, "line": line})
+        for d, lab in (self.st.corner_labels(e0, ref) if e0 else []):
+            geo = _geometry(ref, d)
+            if geo is None:
+                continue
+            t = pg.TextItem(lab, color="#ffffff", anchor=(0.5, 0.5))
+            self.map.addItem(t)
+            self._labels.append({"geo": geo, "text": lab, "item": t, "line": None})
+        ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
+        self._track_pts = np.column_stack([ref["x"][ok], ref["y"][ok]])
+        self._place_labels()
         self.map.addItem(self.markers)
         if self._hidden:
             notes.append(f"{len(self._hidden)} lap(s) not drawn: LMU's files and the tool's own recordings use "
                          "different map coordinates.")
         self._notes = notes
         self.set_cursor(self.st.cursor_d)
+
+    TRACK_HALF_PX = 9.0                        # half the drawn track width (pen 18 px)
+
+    def _place_labels(self):
+        """Put every label beside the track, never on it: sector and S/F labels past the end of their line,
+        corner numbers on the outside of the corner (inside if that is taken), clear of the track and of
+        each other at the current zoom."""
+        if not self._labels or not len(self._track_pts):
+            return
+        vb = self.map.getViewBox()
+        (x0, x1), _yr = vb.viewRange()
+        mpp = (x1 - x0) / max(vb.width(), 1.0)                    # metres per pixel (aspect locked)
+        if not mpp > 0:
+            return
+        pts = self._track_pts
+        vis = ((pts[:, 0] > x0 - 200 * mpp) & (pts[:, 0] < x1 + 200 * mpp))
+        pts = pts[vis] if vis.any() else pts
+        placed = []                                              # (cx, cy, w, h) in metres
+        clear = (self.TRACK_HALF_PX + 3.0) * mpp
+
+        def free(cx, cy, w, h):
+            dx = np.maximum(np.abs(pts[:, 0] - cx) - w / 2, 0)
+            dy = np.maximum(np.abs(pts[:, 1] - cy) - h / 2, 0)
+            if len(pts) and float(np.min(dx * dx + dy * dy)) < clear * clear:
+                return False
+            return all(abs(cx - a) * 2 > w + c + 4 * mpp or abs(cy - b) * 2 > h + e + 4 * mpp
+                       for a, b, c, e in placed)
+
+        order = [x for x in self._labels if x["line"] is not None] + [x for x in self._labels if x["line"] is None]
+        for lab in order:
+            (cx, cy), (nx, ny), turn = lab["geo"]
+            w, h = (len(lab["text"]) * 7 + 8) * mpp, 16 * mpp
+            if lab["line"] is not None:
+                half = (self.TRACK_HALF_PX + 6) * mpp
+                lab["line"].setData([cx - nx * half, cx + nx * half], [cy - ny * half, cy + ny * half])
+                sides = (1.0, -1.0)
+            else:
+                out = -1.0 if turn > 0 else 1.0                  # left turn: outside is to the right
+                sides = (out, -out)
+            best = None
+            for side in sides:
+                for k in (6, 12, 20, 30, 44, 60):
+                    r = self.TRACK_HALF_PX * mpp + k * mpp + max(abs(nx) * w, abs(ny) * h) / 2
+                    px, py = cx + side * nx * r, cy + side * ny * r
+                    if best is None:
+                        best = (px, py)
+                    if free(px, py, w, h):
+                        best = (px, py)
+                        break
+                else:
+                    continue
+                break
+            lab["item"].setPos(*best)
+            placed.append((best[0], best[1], w, h))
 
     def _colour_by(self, item, key, ref):
         col, eid, n, tr = item
@@ -1314,7 +1372,13 @@ class LapsTab(QtWidgets.QWidget):
         self.lapmap = LapMap(st, settings, plain=True)
         left.addWidget(self.lapmap)
         left.setSizes([430, 470])
-        split.addWidget(left)
+        holder = QtWidgets.QWidget()                # the left column, exactly as wide as the lap table
+        hl = QtWidgets.QVBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(left)
+        self.selector.width_changed.connect(holder.setFixedWidth)
+        self.selector._fit_width()
+        split.addWidget(holder)
         right = QtWidgets.QWidget()
         rv = QtWidgets.QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
@@ -1328,7 +1392,7 @@ class LapsTab(QtWidgets.QWidget):
         split.addWidget(right)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([560, 1100])
+        split.setSizes([520, 1140])
         lay.addWidget(split)
         self.cursors, self.plots, self._rows, self._lt = [], [], [], []
         self.dist_txt = self.strip = None
@@ -1378,7 +1442,7 @@ class LapsTab(QtWidgets.QWidget):
         strip.setYRange(0, 1, padding=0)
         e0 = self.st.entry(lt[0][1])
         corners = self.st.corners(e0, ref) if e0 else []
-        self._corner_labels = _merge_corners(self.st.corner_labels(e0, ref) if e0 else [], L * 0.008)
+        self._corner_labels = self.st.corner_labels(e0, ref) if e0 else []
         self._label_items = []
         sectors = self.st.sectors(e0)[:] if e0 else []
         for d in sectors:
@@ -1660,7 +1724,7 @@ class TrackMapTab(QtWidgets.QWidget):
                     continue
                 dt = (m["time"] - ref["time"]) if (ref and m["time"] is not None and ref["time"] is not None) else None
                 name = self.st.corner_name(e0, lab) if (e0 and self.st.s["an_corner_names"]) else ""
-                rows.append((col, m, [lab + (f"  {name}" if name and name not in lab else ""), self.st.label(eid, n, True), fnum(m["min_speed"], "{:.0f}"),
+                rows.append((col, m, [turn_number(lab) + (f"  {name}" if name else ""), self.st.label(eid, n, True), fnum(m["min_speed"], "{:.0f}"),
                                       fnum(m["min_at"], "{:.0f}"), fnum(m["brake_at"], "{:.0f}"),
                                       fnum(m["throttle_at"], "{:.0f}"), fnum(m["time"], "{:.3f}"),
                                       fnum(dt, "{:+.3f}") if (eid, n) != (per[0][1], per[0][2]) else "ref"]))

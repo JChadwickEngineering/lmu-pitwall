@@ -72,7 +72,8 @@ and shown as one session.
   - Fuel correction (toggle) takes away the lap time the fuel weight costs, at a fixed s per kg per lap
     (default 0.03 for GT3, 0.035 for prototypes; fuel taken as 0.75 kg/L).
   - The compound line shows degradation per compound over the race reference runs.
-- **Laps**: the lap selector top left, the track map below it and the distance traces on the right.
+- **Laps**: the lap selector top left, the track map below it (the left column is as wide as the lap
+  table) and the distance traces on the right.
   - Lap selector: pick the session, then tick Selected to compare a lap (up to 6, from any sessions); the
     box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue, 3 green. Columns: Lap #,
     sectors 1 to 3, lap time, delta to the fastest lap. Sectors and lap times are purple for the session
@@ -100,7 +101,8 @@ and shown as one session.
   - Corner table: minimum speed and where, braking point, throttle pick-up and time through each corner.
     Click a row to zoom the map to the corner.
 - Both maps draw the start/finish line (white, S/F) and the sector lines (yellow, S1 and S2 at the end of
-  sectors 1 and 2), and label the corners with turn numbers.
+  sectors 1 and 2), and label every corner with its number (1, 2, 3; one label per corner, chicanes
+  included). Labels sit beside the track, never on it, and are re-placed as you zoom.
   - Sector lines come from LMU's own sector counter in the session's file (or another session on the same
     layout), else from `circuits.json`.
   - Corners come from `circuits.json` (turn numbers, with names where known), else the live tool's

@@ -96,8 +96,9 @@
       "names": ["Circuit de Spa-Francorchamps", "Circuit de Spa-Francorchamps Endurance"], "L": 6968, "sectors": [2164.7, 4929.8],
       "turns": [
         [272, "T1", "La Source"],
-        [1033, "T3", "Eau Rouge"],
-        [1197, "T4", "Raidillon"],
+        [915, "T2", "Eau Rouge"],
+        [1070, "T3", "Eau Rouge"],
+        [1190, "T4", "Raidillon"],
         [2310, "T5", "Les Combes"],
         [2380, "T6", "Les Combes"],
         [2546, "T7", "Malmedy"],
