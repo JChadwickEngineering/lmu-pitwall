@@ -28,7 +28,7 @@ Simulation, no game needed:
 - `--no-log`: do not record.
 
 ## Car selection
-The top bar picks the car in this order:
+The Car box and "Team name contains" sit in the top bar on LIVE only (they do not apply to ANALYSIS or PLAN). They pick the car in this order:
 1. the car chosen in the Car box;
 2. the player's car;
 3. the telemetry player;
@@ -106,8 +106,9 @@ and shown as one session.
   included). Labels sit beside the track, never on it, and are re-placed as you zoom.
   - Sector lines come from LMU's own sector counter in the session's file (or another session on the same
     layout), else from `circuits.json`.
-  - Corners come from `circuits.json` (turn numbers, with names where known), else the live tool's
-    track file, else are detected from the lap's curvature. Corners close together share a label (T8-10).
+  - Corners come from `circuits.json` (official turn numbers, with names where known), else the live tool's
+    track file, else are detected from the lap's curvature. Corners close together at the current zoom are
+    laid out as a level row in number order beside the track.
 - Laps from LMU's files are drawn on one map origin, so laps from different sessions line up. The tool's own
   recordings use the game's world coordinates and are not drawn on the same map as LMU laps.
 - **Setups**: two session setups side by side, only the changes by default, with each session's best and
@@ -122,10 +123,14 @@ Race reference runs
 
 ## Circuit table (`circuits.json`)
 - One record per LMU layout: the names it matches (layout or track name), its length, the sector lines and
-  the turns as `[distance m, number, name]`. Le Mans has no official numbering: its turns are numbered in
-  lap order. A layout matches when the name matches and the length is within
-  150 m.
-- Distances are apexes measured from LMU telemetry. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
+  the turns as `[distance m, number, name]`. A layout matches when the name matches and the length is
+  within 150 m.
+- Turn numbers follow the official F1/WEC circuit maps and the LMU track guides: Monza 1-11, Algarve 1-15,
+  Bahrain 1-15, Spa 1-19, Fuji 1-16, Le Mans 1-21 (the LMU guide's numbering; its Esses 4.1 and 4.2 are one
+  turn 4). The Bahrain Paddock and Sebring School layouts have no published numbering and are numbered in
+  lap order.
+- Distances are apexes (steering peaks) measured from LMU telemetry; long arcs such as 300R are labelled
+  mid-arc. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
   Fuji and the Sebring School circuit are in it; edit a label or distance in the file and reopen the tool.
 
 ## Track files (`tracks/<track>.json`)
