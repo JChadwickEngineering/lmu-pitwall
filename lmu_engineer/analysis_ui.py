@@ -22,7 +22,8 @@ import session_analysis as SA
 from library import Entry, Library, norm_track
 from planner_ui import AMBER, BLUE, DIM, FG, GREEN, RED, _item
 
-LAP_COLOURS = ["#ffd60a", "#4cc2ff", "#e5484d", "#30a46c", "#c77dff", "#f76b15"]
+LAP_COLOURS = ["#e5484d", "#4cc2ff", "#30a46c", "#ffd60a", "#c77dff", "#f76b15"]   # 1 red, 2 blue, 3 green
+PURPLE = "#b45cff"            # session best, as on timing screens
 RUN_COLOURS = ["#4cc2ff", "#f5a524", "#30a46c", "#e5484d", "#c77dff", "#12a594", "#d6409f", "#8e4ec6"]
 W_COL = channels.W_COL
 MAX_LAPS = 6
@@ -179,13 +180,19 @@ class AnalysisState(QtCore.QObject):
         self.current = entry
         self.session_changed.emit()
 
-    def add_lap(self, eid, n):
+    def add_lap(self, eid, n) -> bool:
+        """Add a lap to the compared laps (selection order kept); False when MAX_LAPS are already chosen."""
         if (eid, n) in self.laps:
-            return
+            return True
         if len(self.laps) >= MAX_LAPS:
-            self.laps.pop(1 if len(self.laps) > 1 else 0)
+            return False
         self.laps.append((eid, n))
         self.laps_changed.emit()
+        return True
+
+    def drop_lap(self, eid, n):
+        if (eid, n) in self.laps:
+            self.remove_lap(self.laps.index((eid, n)))
 
     def remove_lap(self, i):
         if 0 <= i < len(self.laps):
@@ -271,8 +278,7 @@ class SessionsTab(QtWidgets.QWidget):
         self.keep.toggled.connect(self._keep)
         row.addWidget(self.keep)
         row.addStretch(1)
-        for text, fn in (("Compare best lap", self._best), ("Compare ticked laps", self._ticked),
-                         ("Clear compared laps", lambda: self.st.clear_laps())):
+        for text, fn in (("Select best lap", self._best), ("Clear selection", lambda: self.st.clear_laps())):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             row.addWidget(b)
@@ -285,13 +291,27 @@ class SessionsTab(QtWidgets.QWidget):
         self.runs.setMaximumHeight(170)
         self.runs.itemChanged.connect(self._ref_ticked)
         rv.addWidget(self.runs)
-        lab = QtWidgets.QLabel("Laps: double-click to add one to the compared laps (Laps, Track map, Racing line).")
+        lab = QtWidgets.QLabel(
+            f"Laps: tick Selected to compare a lap (Laps and Track map tabs). The number is the order ticked: "
+            f"<span style='color:{LAP_COLOURS[0]}'>1 is the baseline (red)</span>, "
+            f"<span style='color:{LAP_COLOURS[1]}'>2 blue</span>, <span style='color:{LAP_COLOURS[2]}'>3 green</span>. "
+            f"Times: <span style='color:{PURPLE}'>purple</span> session best, "
+            f"<span style='color:{GREEN}'>green</span> faster than lap 1, white slower. Grey laps are not timed laps "
+            f"(out, in or invalid).")
+        lab.setTextFormat(QtCore.Qt.RichText)
+        lab.setWordWrap(True)
         lab.setStyleSheet(f"color:{DIM};")
         rv.addWidget(lab)
-        self.laps = _table(["Lap", "Run", "Time", "S1", "S2", "S3", "Type", "Fuel", "VE", "Wear max %",
-                            "Tyre C", "Track C", "Compare"])
-        self.laps.cellDoubleClicked.connect(self._lap_dbl)
+        self.laps = _table(["Lap #", "Sector 1", "Sector 2", "Sector 3", "Laptime", "Delta to FL", "Selected"])
+        self.laps.itemChanged.connect(self._lap_ticked)
+        for t in (self.laps, self.runs):           # tick boxes that show on the dark theme
+            t.setStyleSheet("QTableWidget::indicator { width: 13px; height: 13px; border: 1px solid #8b95a3; "
+                            "background: #0e1116; } QTableWidget::indicator:checked { background: #4cc2ff; "
+                            "border: 1px solid #ffffff; }")
         rv.addWidget(self.laps, 1)
+        self.lap_note = QtWidgets.QLabel("")
+        self.lap_note.setStyleSheet(f"color:{AMBER};")
+        rv.addWidget(self.lap_note)
         lab = QtWidgets.QLabel("Notes")
         lab.setStyleSheet(f"color:{DIM};")
         rv.addWidget(lab)
@@ -304,6 +324,7 @@ class SessionsTab(QtWidgets.QWidget):
         lay.addWidget(split, 1)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._index_step)
+        st.laps_changed.connect(self._fill_laps)
         self.rescan()
 
     # -- library
@@ -445,25 +466,65 @@ class SessionsTab(QtWidgets.QWidget):
                 it.setData(QtCore.Qt.UserRole, r["run"])
                 self.runs.setItem(i, 10, it)
             _fit(self.runs)
-            laps = m["laps"]
-            clean = {id(x) for x in SA.clean_laps(laps, self.st.s["an_slow_pct"])}
-            best = stt["best"]
+        finally:
+            self._loading = False
+        self._fill_laps()
+
+    def _fill_laps(self):
+        """Lap #, sectors, lap time, delta to the session's fastest lap and the selection order.
+
+        Purple: the session's best sector or lap; green: faster than the baseline (selection 1);
+        white: slower. Out, in, part and invalid laps are grey and never coloured."""
+        e = self.st.current
+        if e is None:
+            return
+        laps = e.main["laps"]
+        timed = [x for x in laps if x["valid"] and x["time"]]
+        fl = min((x["time"] for x in timed), default=None)
+        best_sec = [min((x["sectors"][k] for x in timed if x["sectors"][k]), default=None) for k in range(3)]
+        base = self.st.lap(*self.st.laps[0]) if self.st.laps else None
+        base_vals = (list(base["sectors"]) + [base["time"]]) if base else [None] * 4
+        order = {key: i + 1 for i, key in enumerate(self.st.laps)}
+
+        def colour(v, best, ref, timed_lap):
+            if not timed_lap or v is None:
+                return DIM
+            if best is not None and abs(v - best) < 5e-4:
+                return PURPLE
+            if ref is not None and v < ref - 5e-4:
+                return GREEN
+            return FG
+
+        self._loading = True
+        try:
             self.laps.setRowCount(len(laps))
             for i, x in enumerate(laps):
-                wear = [w for w in x["wear_used"] if w is not None]
-                tc = [w[1] for w in x["tyre_lcr"] if w[1] is not None]
-                vals = [str(x["n"]), str(x["run"]), fmt_lap(x["time"])] + [fnum(s, "{:.3f}") for s in x["sectors"]] + [
-                    x["kind"] or ("" if x["valid"] else "invalid"), fnum(x["fuel_used"]), fnum(x["ve_used"]),
-                    fnum(max(wear) if wear else None), fnum(sum(tc) / len(tc) if tc else None, "{:.0f}"),
-                    fnum(x["track_t"], "{:.0f}")]
-                col = (BLUE if (best and x["time"] == best and x["valid"]) else FG if id(x) in clean
-                       else DIM)
-                for j, v in enumerate(vals):
-                    self.laps.setItem(i, j, _item(v, colour=col))
-                it = QtWidgets.QTableWidgetItem("")
+                ok = bool(x["valid"] and x["time"])
+                kind = x["kind"] or ("" if x["valid"] else "invalid")
+                self.laps.setItem(i, 0, _item(f"{x['n']}" + (f"  {kind}" if kind else ""), colour=FG if ok else DIM))
+                vals = list(x["sectors"]) + [x["time"]]
+                bests = best_sec + [fl]
+                for k in range(4):
+                    v = vals[k]
+                    txt = fmt_lap(v) if k == 3 else fnum(v, "{:.3f}")
+                    self.laps.setItem(i, k + 1, _item(txt, colour=colour(v, bests[k], base_vals[k], ok)))
+                if ok and fl:
+                    dl = x["time"] - fl
+                    self.laps.setItem(i, 5, _item("FL" if abs(dl) < 5e-4 else f"+{dl:.3f}",
+                                                  colour=PURPLE if abs(dl) < 5e-4 else FG))
+                else:
+                    self.laps.setItem(i, 5, _item("-", colour=DIM))
+                pos = order.get((e.id, x["n"]))
+                it = QtWidgets.QTableWidgetItem(str(pos) if pos else "")
                 it.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
-                it.setCheckState(QtCore.Qt.Checked if (e.id, x["n"]) in self.st.laps else QtCore.Qt.Unchecked)
-                self.laps.setItem(i, 12, it)
+                it.setCheckState(QtCore.Qt.Checked if pos else QtCore.Qt.Unchecked)
+                it.setData(QtCore.Qt.UserRole, x["n"])
+                if pos:
+                    it.setForeground(QtGui.QColor(LAP_COLOURS[(pos - 1) % len(LAP_COLOURS)]))
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.laps.setItem(i, 6, it)
             _fit(self.laps)
         finally:
             self._loading = False
@@ -491,11 +552,18 @@ class SessionsTab(QtWidgets.QWidget):
         self._fill()
         self.st.tags_changed.emit()
 
-    def _lap_dbl(self, row, _col):
+    def _lap_ticked(self, it):
         e = self.st.current
-        if e is not None and 0 <= row < len(e.main["laps"]):
-            self.st.add_lap(e.id, e.main["laps"][row]["n"])
-            self.show_entry()
+        if self._loading or e is None or it.column() != 6:
+            return
+        n = it.data(QtCore.Qt.UserRole)
+        self.lap_note.setText("")
+        if it.checkState() == QtCore.Qt.Checked:
+            if not self.st.add_lap(e.id, n):
+                self.lap_note.setText(f"Up to {MAX_LAPS} laps can be compared: untick one first.")
+                self._fill_laps()
+        else:
+            self.st.drop_lap(e.id, n)
 
     def _best(self):
         e = self.st.current
@@ -503,18 +571,8 @@ class SessionsTab(QtWidgets.QWidget):
             return
         clean = SA.clean_laps(e.main["laps"])
         if clean:
-            self.st.add_lap(e.id, min(clean, key=lambda x: x["time"])["n"])
-            self.show_entry()
-
-    def _ticked(self):
-        e = self.st.current
-        if e is None:
-            return
-        for i, x in enumerate(e.main["laps"]):
-            it = self.laps.item(i, 12)
-            if it is not None and it.checkState() == QtCore.Qt.Checked:
-                self.st.add_lap(e.id, x["n"])
-        self.show_entry()
+            if not self.st.add_lap(e.id, min(clean, key=lambda x: x["time"])["n"]):
+                self.lap_note.setText(f"Up to {MAX_LAPS} laps can be compared: untick one first.")
 
 
 # ====================================================================== stints tab
@@ -870,7 +928,7 @@ class LapMap(QtWidgets.QWidget):
         self.seg.setVisible(mode == "fastest")
         lt = self._lt
         if not lt:
-            self._notes = ["Add laps from the Sessions tab (double-click a lap) to see them on the map."
+            self._notes = ["Tick laps under Selected on the Sessions tab to see them on the map."
                            + (" The laps chosen have no position data." if self.st.laps else "")]
             self.info.setText(self._notes[0])
             return
@@ -900,7 +958,7 @@ class LapMap(QtWidgets.QWidget):
             pick = self.lap_cb.currentData()
             chan = next((x for x in lt if (x[1], x[2]) == pick), lt[0])
             notes.append(self._colour_by(chan, mode[3:], ref))
-        for j, (col, eid, n, tr) in enumerate(lt):
+        for j, (col, eid, n, tr) in reversed(list(enumerate(lt))):         # the baseline drawn last, on top
             if chan is not None and (eid, n) == (chan[1], chan[2]):
                 continue
             self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
@@ -1022,7 +1080,7 @@ class LapsTab(QtWidgets.QWidget):
         lower = QtWidgets.QWidget()
         lv = QtWidgets.QVBoxLayout(lower)
         lv.setContentsMargins(0, 0, 0, 0)
-        lab = QtWidgets.QLabel("Compared laps: the first is the reference for the delta; double-click a lap to "
+        lab = QtWidgets.QLabel("Compared laps, in the order ticked: 1 (red) is the baseline for the delta; double-click a lap to "
                                "make it the reference. Drag the white bar on the traces, click a trace or the map "
                                "to move it, or use the arrow keys (Shift: 20 m steps).")
         lab.setWordWrap(True)
@@ -1135,7 +1193,7 @@ class LapsTab(QtWidgets.QWidget):
             self.gl.ci.layout.setRowStretchFactor(i + 1, tall.get(pid, 1) * 10)
             for d, _l in corners:
                 p.addItem(pg.InfiniteLine(pos=d, angle=90, pen=pg.mkPen((90, 100, 115, 90), width=1)))
-            for j, (col, eid, n, tr) in enumerate(lt):
+            for j, (col, eid, n, tr) in reversed(list(enumerate(lt))):     # the baseline drawn last, on top
                 if pid == "delta":
                     if j == 0:
                         p.addLine(y=0, pen=pg.mkPen("#7d8794", style=QtCore.Qt.DashLine))

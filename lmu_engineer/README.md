@@ -67,7 +67,10 @@ and shown as one session.
   - Tick *Race reference* on a run to use it for race planning (below).
   - *Keep* copies the LMU file into `sessions/kept/`, so it survives LMU clearing its folder.
   - *Import* adds a team-mate's `.duckdb` files into `sessions/imported/`.
-  - Double-click a lap to add it to the comparison (up to 6 laps; the first is the delta reference).
+  - Laps table: Lap #, sectors 1 to 3, lap time, delta to the fastest lap and Selected. Tick Selected to
+    compare a lap (up to 6); the box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue,
+    3 green. Sectors and lap times are purple for the session best, green when faster than lap 1, white
+    when slower; out, in and invalid laps are grey.
 - **Stints**: per run lap time with a trend line, tyre wear, fuel, VE and tyre temperatures.
   - Fuel correction (toggle) takes away the lap time the fuel weight costs, at a fixed s per kg per lap
     (default 0.03 for GT3, 0.035 for prototypes; fuel taken as 0.75 kg/L).
