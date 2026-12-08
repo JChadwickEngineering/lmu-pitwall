@@ -39,7 +39,8 @@ from live_ui import LiveMap, RaceControlTab, TimingTab, WeatherTab
 from ring import Ring
 from track import TrackModel
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# Built as an .exe (PyInstaller), user data lives beside the .exe, not in the unpacked bundle.
+HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 SETTINGS = os.path.join(HERE, "settings.json")
 PROFILES = os.path.join(HERE, "tracks.json")
 TRACKDIR = os.path.join(HERE, "tracks")
