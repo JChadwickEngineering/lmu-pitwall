@@ -1,20 +1,20 @@
 {
-  "_note": "Turn numbers and sector lines per LMU layout, in metres from the start/finish line along the lap. Layouts match by name (layout or track) and length within 150 m. Each turn is [distance, number, name]; the name shows when Corner names is ticked. Le Mans has no official numbering: its turns are numbered in lap order. Distances are apexes measured from LMU telemetry; edit freely.",
+  "_note": "Turn numbers and sector lines per LMU layout, in metres from the start/finish line along the lap. Layouts match by name (layout or track) and length within 150 m. Each turn is [distance, number, name]; the name shows when Corner names is ticked. Le Mans has no official numbering: its turns are numbered in lap order. Distances are apexes (steering peaks) measured from LMU telemetry; edit freely.",
   "circuits": [
     {
       "names": ["Autodromo Nazionale Monza"], "L": 5762, "sectors": [1992.9, 3799.1],
       "turns": [
-        [945, "T1", "Rettifilo"],
-        [980, "T2", "Rettifilo"],
-        [1520, "T3", "Curva Grande"],
+        [935, "T1", "Rettifilo"],
+        [970, "T2", "Rettifilo"],
+        [1400, "T3", "Curva Grande"],
         [2150, "T4", "Roggia"],
         [2195, "T5", "Roggia"],
-        [2515, "T6", "Lesmo 1"],
+        [2500, "T6", "Lesmo 1"],
         [2885, "T7", "Lesmo 2"],
         [3960, "T8", "Ascari"],
         [4050, "T9", "Ascari"],
         [4160, "T10", "Ascari"],
-        [5226, "T11", "Parabolica"]
+        [5250, "T11", "Parabolica"]
       ]
     },
     {
@@ -23,26 +23,26 @@
         [394, "T1", ""],
         [560, "T2", ""],
         [723, "T3", ""],
-        [914, "T4", ""],
+        [830, "T4", ""],
         [1452, "T5", ""],
         [1713, "T6", ""],
-        [1945, "T7", ""],
+        [1976, "T7", ""],
         [2079, "T8", ""],
         [2408, "T9", ""],
         [2616, "T10", ""],
-        [2780, "T11", ""],
-        [2950, "T12", ""],
+        [2752, "T11", ""],
+        [2928, "T12", ""],
         [3196, "T13", ""],
-        [3388, "T14", ""],
-        [3870, "T15", "Galp"]
+        [3422, "T14", ""],
+        [3800, "T15", "Galp"]
       ]
     },
     {
       "names": ["Bahrain International Circuit"], "L": 5367, "sectors": [1714.5, 3976.9],
       "turns": [
         [740, "T1", ""],
-        [836, "T2", ""],
-        [1022, "T3", ""],
+        [800, "T2", ""],
+        [962, "T3", ""],
         [1548, "T4", ""],
         [1708, "T5", ""],
         [1896, "T6", ""],
@@ -50,8 +50,8 @@
         [2270, "T8", ""],
         [2372, "T9", ""],
         [2736, "T10", ""],
-        [3516, "T11", ""],
-        [3870, "T12", ""],
+        [3480, "T11", ""],
+        [3860, "T12", ""],
         [4160, "T13", ""],
         [4910, "T14", ""],
         [4990, "T15", ""]
@@ -61,16 +61,15 @@
       "names": ["Bahrain Paddock Circuit"], "L": 3793, "sectors": [1233.7, 2399.8],
       "turns": [
         [734, "T1", ""],
-        [848, "T2", ""],
+        [826, "T2", ""],
         [998, "T3", ""],
-        [1164, "T4", ""],
-        [1837, "T5", ""],
-        [2038, "T6", ""],
-        [2260, "T7", ""],
-        [2527, "T8", ""],
-        [3242, "T9", ""],
-        [3346, "T10", ""],
-        [3426, "T11", ""]
+        [1150, "T4", ""],
+        [1884, "T5", ""],
+        [2062, "T6", ""],
+        [2276, "T7", ""],
+        [2544, "T8", ""],
+        [3342, "T9", ""],
+        [3420, "T10", ""]
       ]
     },
     {
@@ -87,7 +86,7 @@
         [9836, "T9", "Indianapolis"],
         [10160, "T10", "Arnage"],
         [11480, "T11", "Porsche curves"],
-        [11966, "T12", "Corvette"],
+        [12000, "T12", "Corvette"],
         [12424, "T13", "Maison Blanche"],
         [13300, "T14", "Ford chicanes"]
       ]
@@ -96,50 +95,52 @@
       "names": ["Circuit de Spa-Francorchamps", "Circuit de Spa-Francorchamps Endurance"], "L": 6968, "sectors": [2164.7, 4929.8],
       "turns": [
         [272, "T1", "La Source"],
-        [915, "T2", "Eau Rouge"],
-        [1070, "T3", "Eau Rouge"],
-        [1190, "T4", "Raidillon"],
-        [2310, "T5", "Les Combes"],
-        [2380, "T6", "Les Combes"],
-        [2546, "T7", "Malmedy"],
+        [890, "T2", "Eau Rouge"],
+        [1084, "T3", "Eau Rouge"],
+        [1180, "T4", "Raidillon"],
+        [2302, "T5", "Les Combes"],
+        [2378, "T6", "Les Combes"],
+        [2520, "T7", "Malmedy"],
         [2933, "T8", "Bruxelles"],
-        [3052, "T9", "No Name"],
-        [3808, "T10", "Pouhon"],
-        [4402, "T12", "Fagnes"],
-        [4544, "T13", "Fagnes"],
-        [4818, "T14", "Stavelot"],
-        [5100, "T15", "Courbe Paul Frere"],
+        [3188, "T9", "No Name"],
+        [3732, "T10", "Pouhon"],
+        [3940, "T11", "Pouhon"],
+        [4410, "T12", "Fagnes"],
+        [4588, "T13", "Fagnes"],
+        [4804, "T14", "Stavelot"],
+        [5044, "T15", "Courbe Paul Frere"],
+        [5202, "T16", ""],
         [5944, "T17", "Blanchimont"],
-        [6600, "T18", "Bus Stop"],
-        [6684, "T19", "Bus Stop"]
+        [6610, "T18", "Bus Stop"],
+        [6678, "T19", "Bus Stop"]
       ]
     },
     {
       "names": ["Fuji Speedway"], "L": 4516, "sectors": [1866.5, 2996.3],
       "turns": [
-        [712, "T1", "TGR corner"],
-        [900, "T2", ""],
-        [1317, "T3", "Coca-Cola"],
-        [1675, "T4", "100R"],
-        [2011, "T5", "Hairpin"],
-        [2447, "T6", "300R"],
+        [740, "T1", "TGR corner"],
+        [920, "T2", ""],
+        [1320, "T3", "Coca-Cola"],
+        [1700, "T4", "100R"],
+        [2040, "T5", "Hairpin"],
+        [2380, "T6", "300R"],
         [2837, "T7", "Dunlop"],
-        [2928, "T8", "Dunlop"],
+        [2888, "T8", "Dunlop"],
         [3144, "T9", ""],
         [3270, "T10", ""],
-        [3374, "T11", ""],
-        [3676, "T12", ""],
+        [3410, "T11", ""],
+        [3702, "T12", ""],
         [3778, "T13", "Panasonic"]
       ]
     },
     {
       "names": ["Sebring School Circuit"], "L": 3066, "sectors": [1029.6, 1572.1],
       "turns": [
-        [469, "T1", ""],
-        [837, "T2", ""],
+        [540, "T1", ""],
+        [864, "T2", ""],
         [1010, "T3", ""],
-        [1272, "T4", ""],
-        [1505, "T5", ""],
+        [1240, "T4", ""],
+        [1478, "T5", ""],
         [2615, "T6", ""]
       ]
     }

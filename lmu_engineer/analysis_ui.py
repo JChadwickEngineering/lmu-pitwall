@@ -1007,12 +1007,13 @@ class MapView(pg.PlotWidget):
         ok = ~(np.isnan(xs) | np.isnan(ys))
         if ok.sum() < 2:
             return
-        self.setXRange(xs[ok].min() - margin, xs[ok].max() + margin, padding=0)
-        self.setYRange(ys[ok].min() - margin, ys[ok].max() + margin, padding=0)
+        # both ranges in one call: with the aspect locked, setting them one after the other lets the second
+        # undo the first and crop a wide track
+        self.getViewBox().setRange(xRange=(xs[ok].min() - margin, xs[ok].max() + margin),
+                                   yRange=(ys[ok].min() - margin, ys[ok].max() + margin), padding=0)
 
     def centre_on(self, x, y, half=160.0):
-        self.setXRange(x - half, x + half, padding=0)
-        self.setYRange(y - half, y + half, padding=0)
+        self.getViewBox().setRange(xRange=(x - half, x + half), yRange=(y - half, y + half), padding=0)
 
 
 def _nearest_d(tr, x, y):
@@ -1232,32 +1233,88 @@ class LapMap(QtWidgets.QWidget):
             return all(abs(cx - a) * 2 > w + c + 4 * mpp or abs(cy - b) * 2 > h + e + 4 * mpp
                        for a, b, c, e in placed)
 
-        order = [x for x in self._labels if x["line"] is not None] + [x for x in self._labels if x["line"] is None]
-        for lab in order:
-            (cx, cy), (nx, ny), turn = lab["geo"]
-            w, h = (len(lab["text"]) * 7 + 8) * mpp, 16 * mpp
-            if lab["line"] is not None:
+        # sector and S/F labels first, then corners; corners whose apexes sit close together at this zoom
+        # (a chicane) form one group, laid out side by side in lap order along the track
+        units = [[x] for x in self._labels if x["line"] is not None]
+        group = []
+        for x in [x for x in self._labels if x["line"] is None]:
+            if group:
+                (px0, py0), _n, _t = group[-1]["geo"]
+                (px1, py1), _n, _t = x["geo"]
+                if np.hypot(px1 - px0, py1 - py0) / mpp < 36:
+                    group.append(x)
+                    continue
+                units.append(group)
+            group = [x]
+        if group:
+            units.append(group)
+        gap = 4 * mpp
+        for unit in units:
+            sizes = [((len(u["text"]) * 7 + 8) * mpp, 16 * mpp) for u in unit]
+            first = unit[0]
+            (cx, cy), (nx, ny), turn = first["geo"]
+            if first["line"] is not None:
                 half = (half_px + 6) * mpp
-                lab["line"].setData([cx - nx * half, cx + nx * half], [cy - ny * half, cy + ny * half])
+                first["line"].setData([cx - nx * half, cx + nx * half], [cy - ny * half, cy + ny * half])
                 sides = (1.0, -1.0)
+                tx, ty = ny, -nx
+            elif len(unit) == 1:
+                sides = (-1.0, 1.0) if turn > 0 else (1.0, -1.0)  # outside of the bend first
+                tx, ty = ny, -nx
             else:
-                out = -1.0 if turn > 0 else 1.0                  # left turn: outside is to the right
-                sides = (out, -out)
+                # a chicane: its numbers in one level row, in order, beside the corners
+                pts_u = np.array([u["geo"][0] for u in unit])
+                cx, cy = pts_u.mean(axis=0)
+                nx = float(np.mean([u["geo"][1][0] for u in unit]))
+                ny = float(np.mean([u["geo"][1][1] for u in unit]))
+                nrm = math.hypot(nx, ny) or 1.0
+                nx, ny = nx / nrm, ny / nrm
+                total = sum(w for w, _h in sizes) + gap * (len(unit) - 1)
+                h_row = max(h for _w, h in sizes)
+                spread = float(np.max(np.hypot(pts_u[:, 0] - cx, pts_u[:, 1] - cy)))
+                best = None
+                for k in (6, 12, 20, 30, 44, 60):
+                    for dx, dy in ((nx, ny), (-nx, -ny), (0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)):
+                        r = spread + half_px * mpp + k * mpp + (abs(dx) * total + abs(dy) * h_row) / 2
+                        rx, ry = cx + dx * r, cy + dy * r
+                        poss, x = [], rx - total / 2
+                        for w, _h in sizes:
+                            poss.append((x + w / 2, ry))
+                            x += w + gap
+                        if best is None:
+                            best = poss
+                        if all(free(px, py, w, h) for (px, py), (w, h) in zip(poss, sizes)):
+                            best = poss
+                            break
+                    else:
+                        continue
+                    break
+                for u, (px, py), (w, h) in zip(unit, best, sizes):
+                    u["item"].setPos(px, py)
+                    placed.append((px, py, w, h))
+                continue
+            total = sum(w for w, _h in sizes) + gap * (len(unit) - 1)
             best = None
             for side in sides:
                 for k in (6, 12, 20, 30, 44, 60):
-                    r = half_px * mpp + k * mpp + max(abs(nx) * w, abs(ny) * h) / 2
-                    px, py = cx + side * nx * r, cy + side * ny * r
+                    poss = []
+                    along = -total / 2
+                    for w, h in sizes:
+                        r = half_px * mpp + k * mpp + max(abs(nx) * w, abs(ny) * h) / 2
+                        poss.append((cx + side * nx * r + tx * (along + w / 2),
+                                     cy + side * ny * r + ty * (along + w / 2)))
+                        along += w + gap
                     if best is None:
-                        best = (px, py)
-                    if free(px, py, w, h):
-                        best = (px, py)
+                        best = poss
+                    if all(free(px, py, w, h) for (px, py), (w, h) in zip(poss, sizes)):
+                        best = poss
                         break
                 else:
                     continue
                 break
-            lab["item"].setPos(*best)
-            placed.append((best[0], best[1], w, h))
+            for u, (px, py), (w, h) in zip(unit, best, sizes):
+                u["item"].setPos(px, py)
+                placed.append((px, py, w, h))
 
     def _colour_by(self, item, key, ref):
         col, eid, n, tr = item

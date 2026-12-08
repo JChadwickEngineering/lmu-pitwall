@@ -144,18 +144,22 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status = QtWidgets.QLabel("Starting")
         self.status.setStyleSheet(f"padding:6px; background:{PANEL}; font-size:14px;")
         top.addWidget(self.status, 1)
-        top.addWidget(QtWidgets.QLabel("Car"))
+        self.live_opts = QtWidgets.QWidget()        # car choice and team name: only used live, only shown on LIVE
+        lo = QtWidgets.QHBoxLayout(self.live_opts)
+        lo.setContentsMargins(0, 0, 0, 0)
+        lo.addWidget(QtWidgets.QLabel("Car"))
         self.car_combo = QtWidgets.QComboBox()
         self.car_combo.setMinimumWidth(320)
         self.car_combo.addItem("Automatic", None)
         self.car_combo.currentIndexChanged.connect(lambda _: setattr(self, "car_choice", self.car_combo.currentData()))
-        top.addWidget(self.car_combo)
-        top.addWidget(QtWidgets.QLabel("Team name contains"))
+        lo.addWidget(self.car_combo)
+        lo.addWidget(QtWidgets.QLabel("Team name contains"))
         self.team_edit = QtWidgets.QLineEdit(self.s["team"])
         self.team_edit.setMaximumWidth(200)
         self.team_edit.setPlaceholderText("e.g. DKR Engineering")
         self.team_edit.textChanged.connect(lambda t: self._set("team", t.strip()))
-        top.addWidget(self.team_edit)
+        lo.addWidget(self.team_edit)
+        top.addWidget(self.live_opts)
         self.live_flag = QtWidgets.QPushButton("")
         self.live_flag.setStyleSheet("background:#5a1d1f; color:#ffd7d7; font-weight:bold; padding:5px 12px;")
         self.live_flag.setToolTip("A live session is running: click to go to the Live workspace")
@@ -962,6 +966,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _live_flag(self):
         live = self.snap is not None and time.time() - self._live_seen < 5.0
         away = self.ws.currentWidget() is not self.live_ws
+        self.live_opts.setVisible(not away)
         if live and away:
             self.live_flag.setText(f"LIVE SESSION: {self.snap.session.track}")
             self.live_flag.show()
