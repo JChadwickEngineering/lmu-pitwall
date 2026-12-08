@@ -109,6 +109,15 @@ and shown as one session.
   - Corners come from `circuits.json` (official turn numbers, with names where known), else the live tool's
     track file, else are detected from the lap's curvature. Corners close together at the current zoom are
     laid out as a level row in number order beside the track.
+- The track itself comes from LMU: every LMU lap records Path Lateral (the car's offset from the circuit's own
+  centre path) and Track Edge (the distance from that path to the edge on the car's side). Stepping each sample
+  back by Path Lateral gives the centre line whatever line the car took (laps agree to about 0.1 m), and Track
+  Edge on each side gives the real width. Both maps draw the track between those edges, to scale at every zoom,
+  with a thin band only when zoomed out too far to see the edges. Built from up to 24 clean laps of the layout
+  and kept in `sessions/geometry/`; rebuilt when a new session of the layout is added. The tool's own recordings
+  carry no such channels and are drawn as a band along the reference lap.
+- Apexes: each turn from `circuits.json` moves to the tightest point of its bend on that centre line (within
+  50 m, same direction), so the numbers sit on the geometric apex rather than one driver's steering peak.
 - Laps from LMU's files are drawn on one map origin, so laps from different sessions line up. The tool's own
   recordings use the game's world coordinates and are not drawn on the same map as LMU laps.
 - **Setups**: two session setups side by side, only the changes by default, with each session's best and
@@ -129,8 +138,8 @@ Race reference runs
   Bahrain 1-15, Spa 1-19, Fuji 1-16, Le Mans 1-21 (the LMU guide's numbering; its Esses 4.1 and 4.2 are one
   turn 4). The Bahrain Paddock and Sebring School layouts have no published numbering and are numbered in
   lap order.
-- Distances are apexes (steering peaks) measured from LMU telemetry; long arcs such as 300R are labelled
-  mid-arc. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
+- Distances were measured from steering peaks in LMU telemetry; the maps move each onto its bend's geometric
+  apex when the layout has LMU geometry (see above). Long arcs such as 300R are labelled mid-arc. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
   Fuji and the Sebring School circuit are in it; edit a label or distance in the file and reopen the tool.
 
 ## Track files (`tracks/<track>.json`)

@@ -12,6 +12,7 @@ import numpy as np
 import lmu_files
 import recorder
 import session_analysis as SA
+import track_geometry as TG
 from library import Library, _parse_utc
 
 TRACK, L = "Test Track", 1000.0
@@ -247,7 +248,44 @@ def check_library(tmp, lmu_dir):
     print("library matching, tags and index ok")
 
 
+def check_geometry():
+    """Centre line, edges and apexes from Path Lateral / Track Edge: an ellipse driven anticlockwise (left-hand
+    bends, tightest at the ends of the long axis), 6 m to the left edge and 8 m to the right, by laps that
+    weave across the track. The centre line must come back to within 0.3 m whatever the car's line."""
+    a, b = 200.0, 100.0
+    th = np.linspace(0, 2 * np.pi, 20001)
+    ex, ey = a * np.cos(th), b * np.sin(th)
+    s_ = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(ex), np.diff(ey)))])
+    Lg = float(s_[-1])
+    traces = []
+    for k in range(4):
+        d = np.arange(0.0, Lg, 7.0) + k * 1.3
+        d = d[d < Lg]
+        t = np.interp(d, s_, th)
+        cx, cy = a * np.cos(t), b * np.sin(t)
+        tx, ty = -a * np.sin(t), b * np.cos(t)
+        n = np.hypot(tx, ty)
+        lx, ly = -ty / n, tx / n                                   # left of travel (towards the middle)
+        lat = 5.0 * np.sin(d / 37.0 + k)                          # + is right of the centre line
+        edge = np.where(lat > 0, 8.0, -6.0)
+        traces.append({"d": d, "x": cx - lat * lx, "y": cy - lat * ly, "lateral": lat, "edge": edge})
+    g = TG.build(traces, Lg)
+    assert g is not None and g["laps"] == 4
+    r = np.hypot(g["x"] / a, g["y"] / b)                          # 1 on the true centre line
+    dev = np.abs(r - 1) * b
+    assert np.percentile(dev, 95) < 0.3, np.percentile(dev, 95)
+    assert abs(np.median(g["lw"]) - 6.0) < 0.2 and abs(np.median(g["rw"]) - 8.0) < 0.2, (np.median(g["lw"]), np.median(g["rw"]))
+    ap = TG.apexes(g)
+    ends = [0.0, Lg / 2]                                           # the tight ends of the ellipse
+    assert len(ap) == 2 and all(min(abs(pd - e), Lg - abs(pd - e)) < 10 for (pd, _k), e in zip(ap, ends)), ap
+    assert all(k_ < 0 for _d, k_ in ap)                            # left-hand bends: negative like steering
+    sn = TG.snap([(Lg / 2 + 30.0, "T1"), (Lg / 4, "T2")], g)
+    assert abs(sn[0][0] - ap[1][0]) < 1e-6 and sn[1][0] == Lg / 4, sn   # onto the apex; a straight stays put
+    print("track geometry ok")
+
+
 if __name__ == "__main__":
+    check_geometry()
     if not lmu_files.available():
         raise SystemExit("duckdb is not installed: pip install duckdb")
     with tempfile.TemporaryDirectory() as tmp:

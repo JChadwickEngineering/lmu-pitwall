@@ -20,6 +20,7 @@ import channels
 import lmu_files
 import recorder
 import session_analysis as SA
+import track_geometry as TG
 from library import Entry, Library, norm_track
 from planner_ui import AMBER, BLUE, DIM, FG, GREEN, RED, _item
 
@@ -148,6 +149,7 @@ class AnalysisState(QtCore.QObject):
         self.laps: List[Tuple[str, int]] = []
         self._traces: Dict[tuple, Optional[dict]] = {}
         self._corners: Dict[str, list] = {}
+        self._geo: Dict[str, Optional[dict]] = {}   # track geometry per layout, from LMU's own files
         self.cursor_d = 0.0                       # lap distance of the cursor, shared by every tab
         self.cursor.connect(self._keep_cursor)
 
@@ -205,6 +207,9 @@ class AnalysisState(QtCore.QObject):
             return self._corners[key]
         c = circuit_info(m)
         cs = [(float(t[0]), str(t[1])) for t in c["turns"]] if c else []
+        geo = self.geometry(entry) if cs else None
+        if geo is not None:
+            cs = TG.snap(cs, geo)                 # each turn onto its bend's apex on the real centre line
         if not cs:
             cs = track_file_corners(self.root, m["track"], m["L"])
         if not cs and tr is not None and "x" in tr:
@@ -212,6 +217,54 @@ class AnalysisState(QtCore.QObject):
         if cs:
             self._corners[key] = cs
         return cs
+
+    GEO_LAPS = 24                                 # clean laps used for a layout's centre line and edges
+
+    def geometry(self, entry: Optional[Entry]) -> Optional[dict]:
+        """The layout's centre line, edges and curvature from LMU's Path Lateral and Track Edge channels (see
+        track_geometry), built from up to GEO_LAPS clean laps of the layout's LMU sessions, newest first.
+        Kept per layout in sessions/geometry and rebuilt when the layout has a session it has not used.
+        None for the tool's own recordings, which use other map coordinates."""
+        if entry is None or entry.lmu is None:
+            return None
+        key = self._layout_key(entry)
+        if key in self._geo:
+            return self._geo[key]
+        ents = sorted((e for e in self.lib.entries if e.lmu and self._layout_key(e) == key),
+                      key=lambda e: -float(e.lmu.get("mtime") or 0))
+        sources = sorted(os.path.basename(e.lmu["path"]) for e in ents)
+        path = os.path.join(self.lib.root, "geometry", re.sub(r"[^A-Za-z0-9]+", "_", key) + ".json")
+        geo = None
+        try:
+            with open(path, encoding="utf-8") as f:
+                js = json.load(f)
+            if js.get("sources") == sources:
+                geo = TG.from_json(js)
+        except (OSError, ValueError):
+            pass
+        if geo is None:
+            trs = []
+            for e in ents:
+                for lap in SA.clean_laps(e.lmu["laps"])[:3]:
+                    try:
+                        tr = self.lib.trace(e, lap)
+                    except Exception as ex:
+                        self.lib.errors[e.id] = repr(ex)
+                        tr = None
+                    if tr is not None:
+                        trs.append(tr)
+                if len(trs) >= self.GEO_LAPS:
+                    break
+            geo = TG.build(trs, float(entry.lmu["L"]))
+            if geo is not None:
+                try:
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(dict(TG.to_json(geo), sources=sources), f)
+                except OSError:
+                    pass
+        self._geo[key] = geo
+        return geo
 
     def corner_name(self, entry: Entry, label: str) -> str:
         c = circuit_info(entry.main)
@@ -1123,6 +1176,7 @@ class LapMap(QtWidgets.QWidget):
 
     def draw(self):
         self.map.clear()
+        self._geo, self._band, self._under = None, None, []
         mode = "track" if self.plain else (self.show_cb.currentData() or "lines")
         self.lap_cb.setVisible(mode.startswith("ch:"))
         self.seg.setVisible(mode == "fastest")
@@ -1133,8 +1187,21 @@ class LapMap(QtWidgets.QWidget):
             self.info.setText(self._notes[0])
             return
         ref = lt[0][3]
-        ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
-        self._band = self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen(self._band_col(), width=18))  # the track
+        e0 = self.st.entry(lt[0][1])
+        geo = self._geo = self.st.geometry(e0)
+        line = geo if geo is not None else ref     # the track's centre line, else the reference lap's path
+        ok = ~(np.isnan(line["x"]) | np.isnan(line["y"]))
+        if geo is not None:
+            # the real track: filled between its two edges, drawn to scale
+            close = lambda v: np.append(v, v[:1])
+            c_l = pg.PlotCurveItem(close(geo["lx"]), close(geo["ly"]))
+            c_r = pg.PlotCurveItem(close(geo["rx"]), close(geo["ry"]))
+            self.map.addItem(pg.FillBetweenItem(c_l, c_r, brush=pg.mkBrush(*self._band_col())))
+            edge = pg.mkPen(self._edge_col(), width=1)
+            self.map.plot(close(geo["lx"]), close(geo["ly"]), pen=edge)
+            self.map.plot(close(geo["rx"]), close(geo["ry"]), pen=edge)
+        # zoomed out the band keeps the track visible; with the real edges it shows only when they merge
+        self._band = self.map.plot(line["x"][ok], line["y"][ok], pen=pg.mkPen(self._band_col(), width=18))
         self._under = []                       # mini-sector underlay pieces, re-scaled with the track
         notes = []
         if mode == "fastest":
@@ -1143,10 +1210,10 @@ class LapMap(QtWidgets.QWidget):
                 i0 = 0
                 for k in range(1, len(best) + 1):
                     if k == len(best) or best[k] != best[i0]:
-                        sel = (ref["d"] >= edges[i0]) & (ref["d"] <= edges[k])
+                        sel = (line["d"] >= edges[i0]) & (line["d"] <= edges[k])
                         c = QtGui.QColor(lt[best[i0]][0])
                         c.setAlpha(150)
-                        self._under.append((self.map.plot(ref["x"][sel], ref["y"][sel], pen=pg.mkPen(c, width=14),
+                        self._under.append((self.map.plot(line["x"][sel], line["y"][sel], pen=pg.mkPen(c, width=14),
                                                           connect="finite"), c))
                         i0 = k
                 wins = [int((best == j).sum()) for j in range(len(lt))]
@@ -1164,27 +1231,25 @@ class LapMap(QtWidgets.QWidget):
             if chan is not None and (eid, n) == (chan[1], chan[2]):
                 continue
             self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
-        e0 = self.st.entry(lt[0][1])
         self._band_px = 0.0
         self._labels = []
         for d, lab in (_sector_names(self.st.sectors(e0)) if e0 else []):
-            geo = _geometry(ref, d)
-            if geo is None:
+            g = _geometry(line, d)
+            if g is None:
                 continue
             col = "#ffffff" if d == 0.0 else SECTOR_COL
-            line = self.map.plot([], [], pen=pg.mkPen(col, width=4))
+            cross = self.map.plot([], [], pen=pg.mkPen(col, width=4))
             t = pg.TextItem(lab, color=col, anchor=(0.5, 0.5))
             self.map.addItem(t)
-            self._labels.append({"geo": geo, "text": lab, "item": t, "line": line})
+            self._labels.append({"geo": g, "text": lab, "item": t, "line": cross})
         for d, lab in (self.st.corner_labels(e0, ref) if e0 else []):
-            geo = _geometry(ref, d)
-            if geo is None:
+            g = _geometry(line, d)
+            if g is None:
                 continue
             t = pg.TextItem(lab, color="#ffffff", anchor=(0.5, 0.5))
             self.map.addItem(t)
-            self._labels.append({"geo": geo, "text": lab, "item": t, "line": None})
-        ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
-        self._track_pts = np.column_stack([ref["x"][ok], ref["y"][ok]])
+            self._labels.append({"geo": g, "text": lab, "item": t, "line": None})
+        self._track_pts = np.column_stack([line["x"][ok], line["y"][ok]])
         self._place_labels()
         self.map.addItem(self.markers)
         if self._hidden:
@@ -1199,17 +1264,32 @@ class LapMap(QtWidgets.QWidget):
     def _band_col(self):
         return (88, 98, 112) if self.plain else (50, 58, 70)
 
+    def _edge_col(self):
+        return (118, 128, 142) if self.plain else (78, 88, 102)
+
     def _band_half_px(self, mpp):
-        """Half the drawn track width in pixels. Both maps draw the track to scale, so it widens as you zoom
-        in and the laps stay inside it; zoomed out it never goes under a few pixels. The mini-sector underlay
-        follows the track's width."""
-        px = max(self.TRACK_MIN_PX[self.plain], self.TRACK_WIDTH_M / mpp)
-        if getattr(self, "_band", None) is not None and abs(px - getattr(self, "_band_px", 0)) > 0.25:
-            self._band.setPen(pg.mkPen(self._band_col(), width=px))
+        """Half the drawn track width in pixels at this zoom. With LMU's track geometry the track is its real
+        filled edges, and the band along the centre line only shows once zoomed out so far that the track
+        would be thinner than a few pixels. Without it the band is the track, 14 m wide. Either way it never
+        goes under a few pixels, and the mini-sector underlay follows the track's width."""
+        geo = getattr(self, "_geo", None)
+        min_px = self.TRACK_MIN_PX[self.plain]
+        if geo is not None:
+            real = float(np.median(geo["lw"] + geo["rw"])) / mpp
+            px = max(min_px, real)
+            half = max(min_px / 2, TG.half_width(geo) / mpp)
+            show = bool(real < min_px)
+        else:
+            px = max(min_px, self.TRACK_WIDTH_M / mpp)
+            half, show = px / 2, True
+        band = getattr(self, "_band", None)
+        if band is not None and (abs(px - getattr(self, "_band_px", 0)) > 0.25 or band.isVisible() != show):
+            band.setPen(pg.mkPen(self._band_col(), width=px))
+            band.setVisible(show)
             for item, c in getattr(self, "_under", []):
                 item.setPen(pg.mkPen(c, width=max(2.0, px * 0.8)))
             self._band_px = px
-        return px / 2
+        return half
 
     def _place_labels(self):
         """Put every label beside the track, never on it: sector and S/F labels past the end of their line,
