@@ -1134,7 +1134,8 @@ class LapMap(QtWidgets.QWidget):
             return
         ref = lt[0][3]
         ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
-        self._band = self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen((50, 58, 70), width=18))  # the track
+        self._band = self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen(self._band_col(), width=18))  # the track
+        self._under = []                       # mini-sector underlay pieces, re-scaled with the track
         notes = []
         if mode == "fastest":
             if len(lt) > 1:
@@ -1145,7 +1146,8 @@ class LapMap(QtWidgets.QWidget):
                         sel = (ref["d"] >= edges[i0]) & (ref["d"] <= edges[k])
                         c = QtGui.QColor(lt[best[i0]][0])
                         c.setAlpha(150)
-                        self.map.plot(ref["x"][sel], ref["y"][sel], pen=pg.mkPen(c, width=14), connect="finite")
+                        self._under.append((self.map.plot(ref["x"][sel], ref["y"][sel], pen=pg.mkPen(c, width=14),
+                                                          connect="finite"), c))
                         i0 = k
                 wins = [int((best == j).sum()) for j in range(len(lt))]
                 notes.append("Underlay: the quickest lap in each mini-sector. " + ", ".join(
@@ -1191,17 +1193,21 @@ class LapMap(QtWidgets.QWidget):
         self._notes = notes
         self.set_cursor(self.st.cursor_d)
 
-    TRACK_HALF_PX = 9.0                        # half the drawn track width (pen 18 px)
-    TRACK_WIDTH_M = 14.0                       # plain map: the track drawn at about its real width
+    TRACK_WIDTH_M = 14.0                       # the track drawn at about its real width
+    TRACK_MIN_PX = {True: 3.0, False: 6.0}     # thinnest drawn track when zoomed out: plain map, Track map tab
+
+    def _band_col(self):
+        return (88, 98, 112) if self.plain else (50, 58, 70)
 
     def _band_half_px(self, mpp):
-        """Half the drawn track width in pixels. The plain map draws the track to scale (thin, so the
-        corners stand out), never under 1.5 px; the Track map tab keeps a broad band under the lines."""
-        if not self.plain:
-            return self.TRACK_HALF_PX
-        px = max(3.0, self.TRACK_WIDTH_M / mpp)
+        """Half the drawn track width in pixels. Both maps draw the track to scale, so it widens as you zoom
+        in and the laps stay inside it; zoomed out it never goes under a few pixels. The mini-sector underlay
+        follows the track's width."""
+        px = max(self.TRACK_MIN_PX[self.plain], self.TRACK_WIDTH_M / mpp)
         if getattr(self, "_band", None) is not None and abs(px - getattr(self, "_band_px", 0)) > 0.25:
-            self._band.setPen(pg.mkPen((88, 98, 112), width=px))
+            self._band.setPen(pg.mkPen(self._band_col(), width=px))
+            for item, c in getattr(self, "_under", []):
+                item.setPen(pg.mkPen(c, width=max(2.0, px * 0.8)))
             self._band_px = px
         return px / 2
 
@@ -1209,14 +1215,14 @@ class LapMap(QtWidgets.QWidget):
         """Put every label beside the track, never on it: sector and S/F labels past the end of their line,
         corner numbers on the outside of the corner (inside if that is taken), clear of the track and of
         each other at the current zoom."""
-        if not self._labels or not len(self._track_pts):
-            return
         vb = self.map.getViewBox()
         (x0, x1), (y0, y1) = vb.viewRange()
         mpp = (x1 - x0) / max(vb.width(), 1.0)                    # metres per pixel (aspect locked)
         if not mpp > 0:
             return
-        half_px = self._band_half_px(mpp)
+        half_px = self._band_half_px(mpp)                          # re-scales the track to this zoom
+        if not self._labels or not len(self._track_pts):
+            return
         pts = self._track_pts
         vis = ((pts[:, 0] > x0 - 200 * mpp) & (pts[:, 0] < x1 + 200 * mpp))
         pts = pts[vis] if vis.any() else pts
