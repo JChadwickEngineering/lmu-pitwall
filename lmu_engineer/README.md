@@ -74,14 +74,15 @@ and shown as one session.
   - The compound line shows degradation per compound over the race reference runs.
 - **Laps**: the lap selector top left, the track map below it (the left column is as wide as the lap
   table) and the distance traces on the right.
-  - Lap selector: pick the session, then tick Selected to compare a lap (up to 6, from any sessions); the
+  - Lap selector: pick the session (or pick it on Sessions), then tick Selected to compare a lap (up to 6, from any sessions); the
     box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue, 3 green. Columns: Lap #,
     sectors 1 to 3, lap time, delta to the fastest lap. Sectors and lap times are purple for the session
     best, green when faster than lap 1, white when slower. *Hide invalid laps* (on by default) hides out,
     in, part and invalid laps; shown, they are grey. Untick a lap to drop it from the comparison.
   - *Corner names* shows corner names instead of turn numbers where the names are known (also on Track map).
-  - The map under the selector is plain: the track, start/finish and sector lines, turn numbers and each
-    compared lap's car at the bar. Racing lines and map options are on the Track map tab.
+  - The map under the selector is plain: the track drawn thin, at about its real width (14 m, never under
+    3 px) so the corners stand out, start/finish and sector lines, turn numbers and each compared lap's car
+    at the bar. Racing lines and map options are on the Track map tab.
   - Traces show the delta to the baseline, corner labels on the strip above and the sector lines (yellow
     dashed).
   - A white bar runs across every trace: drag it, click a trace or the map to move it, or use the arrow

@@ -67,10 +67,10 @@ def _table(cols, stretch=False):
     return t
 
 
-def _fit(t):
+def _fit(t, pad=8):
     t.resizeColumnsToContents()
     for c in range(t.columnCount()):
-        t.setColumnWidth(c, min(t.columnWidth(c) + 8, 260))
+        t.setColumnWidth(c, min(t.columnWidth(c) + pad, 260))
 
 
 def _plot(title, unit=""):
@@ -764,13 +764,9 @@ class LapSelector(QtWidgets.QWidget):
         self.session = QtWidgets.QComboBox()
         self.session.setToolTip("The session whose laps are listed; laps from several sessions can be compared")
         self.session.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.session.setMinimumContentsLength(12)
+        self.session.setMinimumContentsLength(8)
         self.session.currentIndexChanged.connect(self._session_picked)
         row.addWidget(self.session, 1)
-        for text, fn in (("Best lap", self._best), ("Clear", lambda: self.st.clear_laps())):
-            b = QtWidgets.QPushButton(text)
-            b.clicked.connect(fn)
-            row.addWidget(b)
         if extra is not None:
             row.addWidget(extra)
         lay.addLayout(row)
@@ -790,9 +786,10 @@ class LapSelector(QtWidgets.QWidget):
         lay.addLayout(row2)
         self.laps = _table(["Lap #", "Sector 1", "Sector 2", "Sector 3", "Laptime", "Delta to FL", "Selected"])
         self.laps.itemChanged.connect(self._lap_ticked)
-        self.laps.setStyleSheet(TICK_STYLE)
+        self.laps.setStyleSheet(TICK_STYLE + " QHeaderView::section { padding: 2px 3px; } "
+                                "QTableWidget::item { padding: 0px 2px; }")
         self.laps.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-        _fit(self.laps)
+        _fit(self.laps, 2)
         lay.addWidget(self.laps, 1)
         self.lap_note = QtWidgets.QLabel("")
         self.lap_note.setStyleSheet(f"color:{AMBER};")
@@ -805,13 +802,13 @@ class LapSelector(QtWidgets.QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
-        _fit(self.laps)                         # column widths measured while hidden run wide
+        _fit(self.laps, 2)                      # column widths measured while hidden run wide
         self._fit_width()
 
     def _fit_width(self):
         """Tell the Laps tab how wide the lap table is, so the left column is exactly that wide."""
         t = self.laps
-        t.setColumnWidth(t.columnCount() - 1, 74)
+        t.setColumnWidth(t.columnCount() - 1, 62)
         sb = 14                                               # the theme's scroll bar, when there is one
         w = sum(t.columnWidth(c) for c in range(t.columnCount())) + sb + 2 * t.frameWidth()
         self.width_changed.emit(max(w, self.layout().itemAt(0).minimumSize().width()))
@@ -910,7 +907,7 @@ class LapSelector(QtWidgets.QWidget):
                     f.setBold(True)
                     it.setFont(f)
                 self.laps.setItem(i, 6, it)
-            _fit(self.laps)
+            _fit(self.laps, 2)
             self._fit_width()
         finally:
             self._loading = False
@@ -927,16 +924,6 @@ class LapSelector(QtWidgets.QWidget):
                 self._fill_laps()
         else:
             self.st.drop_lap(e.id, n)
-
-    def _best(self):
-        e = self.st.current
-        if e is None:
-            return
-        clean = SA.clean_laps(e.main["laps"])
-        if clean:
-            if not self.st.add_lap(e.id, min(clean, key=lambda x: x["time"])["n"]):
-                self._note(f"Up to {MAX_LAPS} laps can be compared: untick one first.")
-
 
 
 # ====================================================================== track map (shared by Laps and Track map)
@@ -1146,7 +1133,7 @@ class LapMap(QtWidgets.QWidget):
             return
         ref = lt[0][3]
         ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
-        self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen((50, 58, 70), width=18))     # the track
+        self._band = self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen((50, 58, 70), width=18))  # the track
         notes = []
         if mode == "fastest":
             if len(lt) > 1:
@@ -1175,6 +1162,7 @@ class LapMap(QtWidgets.QWidget):
                 continue
             self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
         e0 = self.st.entry(lt[0][1])
+        self._band_px = 0.0
         self._labels = []
         for d, lab in (_sector_names(self.st.sectors(e0)) if e0 else []):
             geo = _geometry(ref, d)
@@ -1203,6 +1191,18 @@ class LapMap(QtWidgets.QWidget):
         self.set_cursor(self.st.cursor_d)
 
     TRACK_HALF_PX = 9.0                        # half the drawn track width (pen 18 px)
+    TRACK_WIDTH_M = 14.0                       # plain map: the track drawn at about its real width
+
+    def _band_half_px(self, mpp):
+        """Half the drawn track width in pixels. The plain map draws the track to scale (thin, so the
+        corners stand out), never under 1.5 px; the Track map tab keeps a broad band under the lines."""
+        if not self.plain:
+            return self.TRACK_HALF_PX
+        px = max(3.0, self.TRACK_WIDTH_M / mpp)
+        if getattr(self, "_band", None) is not None and abs(px - getattr(self, "_band_px", 0)) > 0.25:
+            self._band.setPen(pg.mkPen((88, 98, 112), width=px))
+            self._band_px = px
+        return px / 2
 
     def _place_labels(self):
         """Put every label beside the track, never on it: sector and S/F labels past the end of their line,
@@ -1211,17 +1211,20 @@ class LapMap(QtWidgets.QWidget):
         if not self._labels or not len(self._track_pts):
             return
         vb = self.map.getViewBox()
-        (x0, x1), _yr = vb.viewRange()
+        (x0, x1), (y0, y1) = vb.viewRange()
         mpp = (x1 - x0) / max(vb.width(), 1.0)                    # metres per pixel (aspect locked)
         if not mpp > 0:
             return
+        half_px = self._band_half_px(mpp)
         pts = self._track_pts
         vis = ((pts[:, 0] > x0 - 200 * mpp) & (pts[:, 0] < x1 + 200 * mpp))
         pts = pts[vis] if vis.any() else pts
         placed = []                                              # (cx, cy, w, h) in metres
-        clear = (self.TRACK_HALF_PX + 3.0) * mpp
+        clear = (half_px + 3.0) * mpp
 
         def free(cx, cy, w, h):
+            if not (x0 + w / 2 < cx < x1 - w / 2 and y0 + h / 2 < cy < y1 - h / 2):
+                return False                                     # would be cut off at the map's edge
             dx = np.maximum(np.abs(pts[:, 0] - cx) - w / 2, 0)
             dy = np.maximum(np.abs(pts[:, 1] - cy) - h / 2, 0)
             if len(pts) and float(np.min(dx * dx + dy * dy)) < clear * clear:
@@ -1234,7 +1237,7 @@ class LapMap(QtWidgets.QWidget):
             (cx, cy), (nx, ny), turn = lab["geo"]
             w, h = (len(lab["text"]) * 7 + 8) * mpp, 16 * mpp
             if lab["line"] is not None:
-                half = (self.TRACK_HALF_PX + 6) * mpp
+                half = (half_px + 6) * mpp
                 lab["line"].setData([cx - nx * half, cx + nx * half], [cy - ny * half, cy + ny * half])
                 sides = (1.0, -1.0)
             else:
@@ -1243,7 +1246,7 @@ class LapMap(QtWidgets.QWidget):
             best = None
             for side in sides:
                 for k in (6, 12, 20, 30, 44, 60):
-                    r = self.TRACK_HALF_PX * mpp + k * mpp + max(abs(nx) * w, abs(ny) * h) / 2
+                    r = half_px * mpp + k * mpp + max(abs(nx) * w, abs(ny) * h) / 2
                     px, py = cx + side * nx * r, cy + side * ny * r
                     if best is None:
                         best = (px, py)
@@ -1303,7 +1306,8 @@ class LapMap(QtWidgets.QWidget):
         pts.sort(key=lambda x: -x[0])                      # the reference car drawn last, on top
         self.markers.setData([p[0] for _j, _c, p in pts], [p[1] for _j, _c, p in pts],
                              brush=[pg.mkBrush(c) for _j, c, _p in pts],
-                             size=[16 if j == 0 else 12 for j, _c, _p in pts],
+                             size=[(12 if self.plain else 16) if j == 0 else (9 if self.plain else 12)
+                                   for j, _c, _p in pts],
                              pen=pg.mkPen("#ffffff", width=1.5))
         if self.follow.isChecked():
             p0 = next((p for j, _c, p in pts if j == 0), None)
