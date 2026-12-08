@@ -7,6 +7,7 @@ workbook at every stop and at the flag. The tabs only read and edit the plan thr
 """
 import json
 import os
+import re
 import threading
 import time
 from typing import Dict, Optional
@@ -15,12 +16,14 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 import planner as P
 import planner_xlsx as X
+import race_data as RD
 
 BG, PANEL, FG, DIM = "#0f1318", "#171c23", "#d5dbe3", "#7d8794"
 AMBER, RED, GREEN, BLUE = "#f5a524", "#e5484d", "#30a46c", "#4cc2ff"
 LOCKED_BG = "#1b2129"
 SRC_TEXT = {P.SRC_GAME: ("game", BLUE), P.SRC_MEASURED: ("measured", GREEN), P.SRC_PRACTICE: ("practice", GREEN),
-            P.SRC_REFERENCE: ("reference runs", GREEN),
+            P.SRC_REFERENCE: ("reference runs", GREEN), P.SRC_LAP104: ("104% pace", BLUE),
+            P.SRC_CAR: ("car data", BLUE),
             P.SRC_YOU: ("you", FG), P.SRC_IMPORT: ("imported", FG), P.SRC_DEFAULT: ("", DIM)}
 AUTO_KEYS = {"duration_s", "tank_l", "pit_loss_s", "refuel_lps", "tyre_s", "driver_s", "fuel_per_lap",
              "ve_per_lap", "start_lap_s"}
@@ -158,6 +161,8 @@ class PlannerHub(QtCore.QObject):
         p = base.seeded_copy() if (base.stints and (base.track == track or not track)) else P.Plan()
         if base is not self.plan and base.track != track:
             p = P.Plan()
+        if track and track != p.track:
+            p.layout = RD.layout_for(track)
         p.track, p.car = track or p.track, car or p.car
         p.dirty = True
         self.plan = p
@@ -250,6 +255,69 @@ class PlannerHub(QtCore.QObject):
             json.dump(self.setups, f, indent=1)
         os.replace(tmp, path)
 
+    # ------------------------------------------------------------------ circuit, class and car
+    def set_layout(self, layout):
+        """Race setup picked a layout: LMU's track name follows where known, and the 104% lap time for
+        the class is offered as the start average lap (a figure typed for the old layout is let go)."""
+        p = self.plan
+        if layout == p.layout:
+            return
+        p.layout = layout
+        if not RD.same_layout(p.track, "", p.track, layout) or not p.track:
+            p.track = layout                     # replaced by LMU's own name when a session runs here
+        self._offer_lap(fresh=True)
+        self._load_setups()
+        self.edited()
+
+    def set_class(self, klass):
+        p = self.plan
+        if klass == p.klass:
+            return
+        p.klass = klass
+        if p.car and p.car not in RD.cars(klass):
+            p.car = ""
+        self._name_car()
+        self._offer_lap(fresh=True)
+        self._offer_tank(fresh=True)
+        self.edited()
+
+    def set_car(self, car):
+        p = self.plan
+        car = (car or "").strip()
+        if car == p.car:
+            return
+        p.car = car
+        self._name_car()
+        self._offer_tank(fresh=True)
+        self._load_setups()
+        self.edited()
+
+    def _name_car(self):
+        p = self.plan
+        p.settings["car_name"] = " / ".join(x for x in (p.car, p.klass) if x)
+
+    def _offer_lap(self, fresh=False):
+        """The layout's 104% lap time for the class. fresh: the layout or class was just changed, so any
+        figure for the old one (typed, measured or carried from the last race) is let go first."""
+        self._offer("start_lap_s", RD.lap_104(self.plan.layout or RD.layout_for(self.plan.track), self.plan.klass),
+                    P.SRC_LAP104, fresh)
+
+    def _offer_tank(self, fresh=False):
+        """The car's tank. fresh: the car or class was just changed, so the old car's figure is let go."""
+        self._offer("tank_l", RD.tank(self.root, self.plan.car, self.plan.klass), P.SRC_CAR, fresh)
+
+    def _offer(self, key, value, source, fresh):
+        p = self.plan
+        if fresh:
+            p.reset_source(key)
+            p.settings[key] = 0.0
+        if value:
+            p.offer(key, value, source)
+
+    def learn_tank(self, litres):
+        if not self.headless:
+            RD.learn_tank(self.root, self.plan.car, litres)
+
     # ------------------------------------------------------------------ edits from the tabs
     def edited(self):
         self.plan.dirty = True
@@ -277,7 +345,7 @@ class PlannerHub(QtCore.QObject):
         if me is None:
             return
         model = me.vehicle.split("#")[0].strip() or me.vehicle
-        if self.plan.track and self.plan.track != ses.track:
+        if self.plan.track and self.plan.track != ses.track                 and not RD.same_layout(self.plan.track, self.plan.layout, ses.track, ""):
             self.new_race(ses.track, model)          # another circuit: its own race file
         elif self.plan.laps:
             last = max(x.lap for x in self.plan.laps)
@@ -285,9 +353,17 @@ class PlannerHub(QtCore.QObject):
                 # the loaded race has been run: practice now, or a race that restarted from lap 0,
                 # belongs to the next race, never into this file
                 self.new_race(ses.track, model)
-        if not self.plan.track:
-            self.plan.track, self.plan.car, self.plan.klass = ses.track, model, me.klass
+        if not self.plan.track or (self.plan.layout and self.plan.track == self.plan.layout):
+            # a plan built offline gets LMU's own track name; one started here gets everything
+            new = not self.plan.track
+            self.plan.track = ses.track
+            if new:
+                self.plan.car, self.plan.klass = model, RD.class_name(me.klass)
+                self._name_car()
+            self.plan.layout = self.plan.layout or RD.layout_for(ses.track)
             self.plan.dirty = True
+            self._offer_lap()
+            self._offer_tank()
             self._load_setups()
         p = self.plan
         # settings from the game
@@ -295,7 +371,8 @@ class PlannerHub(QtCore.QObject):
             p.offer("duration_s", float(round(ses.end_et)), P.SRC_GAME)
         tel = own is not None and own.source == "telemetry"
         if tel and own.fuel_cap:
-            p.offer("tank_l", float(own.fuel_cap), P.SRC_GAME)
+            if p.offer("tank_l", float(own.fuel_cap), P.SRC_GAME):
+                self.learn_tank(float(own.fuel_cap))
         lane = tracker.lane_loss(me.klass)
         if lane:
             p.offer("pit_loss_s", round(lane, 1), P.SRC_MEASURED)
@@ -512,6 +589,8 @@ class SettingsPanel:
             return
         if v != self.hub.plan.get(key):
             self.hub.plan.set_user(key, v)
+            if key == "tank_l":
+                self.hub.learn_tank(v)
             self.hub.edited()
 
     def _reset(self, key):
@@ -557,9 +636,18 @@ class RaceSetupTab(QtWidgets.QWidget):
         self.panel = SettingsPanel(hub)
         lay = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
-        top.addWidget(QtWidgets.QLabel("Race file"))
+        top.addWidget(QtWidgets.QLabel("Race files at"))
+        self.f_layout, self.f_class = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        self.f_layout.setToolTip("List the race files at this layout")
+        self.f_class.setToolTip("List the race files in this class")
+        self.f_layout.setMinimumWidth(170)
+        for cb in (self.f_layout, self.f_class):
+            cb.activated.connect(lambda _i: self._files())
+            top.addWidget(cb)
+        self._filter_for = None                  # (layout, class) the filters were last set to follow
+        self._heads = {}                         # race file -> (mtime, layout, class)
         self.file_combo = QtWidgets.QComboBox()
-        self.file_combo.setMinimumWidth(360)
+        self.file_combo.setMinimumWidth(320)
         self.file_combo.activated.connect(self._pick_file)
         top.addWidget(self.file_combo)
         for text, fn, tip in (("New race", self._new, "Start a new race file, seeded from the last race at this track and car"),
@@ -582,7 +670,27 @@ class RaceSetupTab(QtWidgets.QWidget):
         col1, col2, col3 = QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout(), QtWidgets.QVBoxLayout()
         box = QtWidgets.QGroupBox("Race and car")
         form = QtWidgets.QFormLayout(box)
-        for k in ("race_name", "car_name", "notes", "duration_s", "fair_share", "tank_l", "pace_alert_s", "start_lap_s"):
+        self.panel.add(form, "race_name")
+        self.layout_cb = QtWidgets.QComboBox()
+        self.layout_cb.addItems([""] + RD.layouts())
+        self.layout_cb.setMaxVisibleItems(24)
+        self.layout_cb.setToolTip("The circuit layout: sets the start average lap to the class's 104% lap time "
+                                  "(Ohne Speed's LMU lap time sheet) until practice measures your own")
+        self.layout_cb.activated.connect(lambda _i: self.hub.set_layout(self.layout_cb.currentText()))
+        form.addRow("Track layout", self.layout_cb)
+        self.class_cb = QtWidgets.QComboBox()
+        self.class_cb.addItems([""] + RD.classes())
+        self.class_cb.setToolTip("The class: lists its cars and picks its 104% lap time")
+        self.class_cb.activated.connect(lambda _i: self.hub.set_class(self.class_cb.currentText()))
+        form.addRow("Class", self.class_cb)
+        self.car_cb = QtWidgets.QComboBox()
+        self.car_cb.setEditable(True)
+        self.car_cb.setToolTip("The car: fills the tank capacity where it is known (LMU's setups give LMP2, "
+                               "LMP2 ELMS and LMP3; other cars once the game or you have given it)")
+        self.car_cb.activated.connect(lambda _i: self.hub.set_car(self.car_cb.currentText()))
+        self.car_cb.lineEdit().editingFinished.connect(lambda: self.hub.set_car(self.car_cb.currentText()))
+        form.addRow("Car", self.car_cb)
+        for k in ("notes", "duration_s", "fair_share", "tank_l", "pace_alert_s", "start_lap_s"):
             self.panel.add(form, k)
         col1.addWidget(box)
         box = QtWidgets.QGroupBox("Drivers (the stint plan's driver list)")
@@ -680,9 +788,52 @@ class RaceSetupTab(QtWidgets.QWidget):
         self.log.scrollToBottom()
 
     # -- files
-    def _files(self):
+    def _head(self, path):
+        """(layout, class) of a race file, read once per change of the file."""
+        try:
+            mt = os.path.getmtime(path)
+        except OSError:
+            return "", ""
+        h = self._heads.get(path)
+        if h is None or h[0] != mt:
+            try:
+                with open(path) as f:
+                    j = json.load(f)
+                h = (mt, j.get("layout") or RD.layout_for(j.get("track", "")) or j.get("track", ""),
+                     RD.class_name(j.get("class", "")))
+            except Exception:
+                h = (mt, "", "")
+            self._heads[path] = h
+        return h[1], h[2]
+
+    def _filters(self):
+        """The filters follow the open race's layout and class whenever those change; in between they are
+        free to look at other races."""
+        p = self.hub.plan
+        lay = p.layout or RD.layout_for(p.track) or p.track
+        cls = RD.class_name(p.klass)
         races = P.list_races(self.hub.races_dir)
+        lays = sorted({self._head(r)[0] for r in races} | ({lay} if lay else set()) - {""})
+        clss = sorted({self._head(r)[1] for r in races} | ({cls} if cls else set()) - {""})
+        for cb, items, all_ in ((self.f_layout, lays, "All tracks"), (self.f_class, clss, "All classes")):
+            want = [all_] + items
+            if [cb.itemText(i) for i in range(cb.count())] != want:
+                keep = cb.currentText()
+                cb.clear()
+                cb.addItems(want)
+                cb.setCurrentText(keep if keep in want else all_)
+        if (lay, cls) != self._filter_for:
+            self._filter_for = (lay, cls)
+            self.f_layout.setCurrentText(lay or "All tracks")
+            self.f_class.setCurrentText(cls or "All classes")
+        return races
+
+    def _files(self):
+        races = self._filters()
+        lay, cls = self.f_layout.currentText(), self.f_class.currentText()
         cur = self.hub.plan.path
+        races = [r for r in races if r == cur or ((lay == "All tracks" or self._head(r)[0] == lay)
+                                                  and (cls == "All classes" or self._head(r)[1] == cls))]
         names = [os.path.basename(p) for p in races]
         if [self.file_combo.itemData(i) for i in range(self.file_combo.count())] != races:
             self.file_combo.blockSignals(True)
@@ -814,6 +965,21 @@ class RaceSetupTab(QtWidgets.QWidget):
         self.panel.refresh()
         self._loading = True
         try:
+            lay = p.layout or RD.layout_for(p.track)
+            if self.layout_cb.findText(lay) < 0 and lay:
+                self.layout_cb.addItem(lay)
+            self.layout_cb.setCurrentText(lay)
+            cls = RD.class_name(p.klass)
+            if self.class_cb.findText(cls) < 0 and cls:
+                self.class_cb.addItem(cls)
+            self.class_cb.setCurrentText(cls)
+            cars = RD.cars(cls) if cls else sorted({c for k in RD.classes() for c in RD.cars(k)})
+            want = [""] + cars + ([p.car] if p.car and p.car not in cars else [])
+            if [self.car_cb.itemText(i) for i in range(self.car_cb.count())] != want:
+                self.car_cb.clear()
+                self.car_cb.addItems(want)
+            if not self.car_cb.lineEdit().hasFocus():
+                self.car_cb.setCurrentText(p.car)
             names = list(p.settings.get("drivers") or [])
             if [self.drivers.item(i).text() for i in range(self.drivers.count())] != names \
                     and self.drivers.state() != QtWidgets.QAbstractItemView.EditingState:
@@ -1105,9 +1271,9 @@ class StintPlanTab(QtWidgets.QWidget):
                     it = _item("", bg=bg)
                     it.setFlags(QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable
                                 | (QtCore.Qt.ItemIsUserCheckable if (not locked and i > 0) else QtCore.Qt.NoItemFlags))
-                    it.setCheckState(QtCore.Qt.Checked if s.corners[w] else QtCore.Qt.Unchecked)
+                    it.setCheckState(QtCore.Qt.Checked if (i == 0 or s.corners[w]) else QtCore.Qt.Unchecked)
                     if i == 0:
-                        it.setToolTip("Stint 1 starts on a full set")
+                        it.setToolTip("Stint 1 always starts on a fresh set")
                     _put(self.table, i, self.C_W0 + w, it)
                 laps_txt = _f(s.laps_done if (locked and s.laps_done is not None) else s.laps, "{:.0f}")
                 vals = {
@@ -1379,6 +1545,136 @@ class OptionsDelegate(QtWidgets.QStyledItemDelegate):
             super().setModelData(editor, model, index)
 
 
+class SetupSheet(QtWidgets.QScrollArea):
+    """The Setup sheet as the planner template lays it out: three columns of sections (corners, axles,
+    electronics...), each a table with Parameter, two setups side by side and a CHG flag. Every table is
+    as tall and as wide as its contents, so only the page scrolls, never a table. on_edit(table, item) is
+    called for edits when editable."""
+    ROW_H, HEAD_H = 24, 28
+
+    def __init__(self, layout, headers=("Current", "Compared"), editable=False, on_edit=None, delegate=None):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self.editable = editable
+        body = QtWidgets.QWidget()
+        cols = QtWidgets.QHBoxLayout(body)
+        cols.setSpacing(14)
+        self.tables = []                       # (table, rows)
+        self._labels = []                      # the section heading above each table
+        for panel in layout:
+            v = QtWidgets.QVBoxLayout()
+            v.setSpacing(2)
+            for sec in panel:
+                lab = QtWidgets.QLabel(sec["title"])
+                lab.setStyleSheet(f"color:{BLUE}; font-weight:bold; padding-top:8px;")
+                v.addWidget(lab)
+                t = QtWidgets.QTableWidget(len(sec["rows"]), 4)
+                t.setHorizontalHeaderLabels(["Parameter", headers[0], headers[1], ""])
+                t.verticalHeader().hide()
+                t.verticalHeader().setDefaultSectionSize(self.ROW_H)
+                t.verticalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Fixed)
+                t.horizontalHeader().setFixedHeight(self.HEAD_H)
+                t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+                t.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)
+                t.horizontalHeader().resizeSection(3, 40)
+                if delegate is not None:
+                    t.setItemDelegate(delegate)
+                if not editable:
+                    t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+                t.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+                t.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+                t.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+                if on_edit is not None:
+                    t.itemChanged.connect(lambda it, tt=t: on_edit(tt, it))
+                v.addWidget(t)
+                self.tables.append((t, sec["rows"]))
+                self._labels.append(lab)
+            v.addStretch(1)
+            cols.addLayout(v, 1)
+        self.setWidget(body)
+        self._sized = set()
+
+    def _size(self, t):
+        """Height for the rows shown; width so no value is cut short (the page scrolls sideways instead)."""
+        shown = sum(1 for r in range(t.rowCount()) if not t.isRowHidden(r))
+        t.setFixedHeight(self.HEAD_H + self.ROW_H * shown + 2 * t.frameWidth())
+        fm = t.fontMetrics()
+        need = [0, 0, 0]
+        for c in range(3):
+            need[c] = fm.horizontalAdvance(t.horizontalHeaderItem(c).text()) + 24
+            for r in range(t.rowCount()):
+                it = t.item(r, c)
+                if it is not None and not t.isRowHidden(r):
+                    need[c] = max(need[c], fm.horizontalAdvance(it.text()) + 18)
+        t.setMinimumWidth(sum(need) + 40 + 2 * t.frameWidth())
+
+    def fill(self, cur, cmp_, only_changes=False):
+        """Show two setups ({cell: value}); amber where they differ. Returns the labels that differ."""
+        changed = []
+        for (t, rows), lab in zip(self.tables, self._labels):
+            sec_title = lab.text()
+            diffs = []
+            for i, row in enumerate(rows):
+                if row.get("heading"):
+                    _put(t, i, 0, _item(row["label"], colour=DIM))
+                    for c in (1, 2, 3):
+                        _put(t, i, c, _item(""))
+                    diffs.append(None)
+                    continue
+                _put(t, i, 0, _item(row["label"]))
+                if row["fixed"]:
+                    fv = row["value"] if row["value"] is not None else "(from fuel ratio)" if row.get("formula") else ""
+                    if row.get("formula") and "C61" in (row.get("formula") or ""):
+                        r1 = cur.get("C61")
+                        r2 = cmp_.get("C61")
+                        fv = f"{float(r1) * 100:.1f}" if isinstance(r1, (int, float)) else "-"
+                        _put(t, i, 2, _item(f"{float(r2) * 100:.1f}" if isinstance(r2, (int, float)) else "-",
+                                            colour=DIM))
+                    else:
+                        _put(t, i, 2, _item(str(fv), colour=DIM))
+                    _put(t, i, 1, _item(str(fv), colour=DIM))
+                    _put(t, i, 3, _item(""))
+                    diffs.append(False)
+                    continue
+                a, b = cur.get(row["cell"]), cmp_.get(row["cell"])
+                if a is None and row["value"] is not None:
+                    a = row["value"]
+                if b is None and row["value"] is not None:
+                    b = row["value"]
+                diff = a not in (None, "") and b not in (None, "") and str(a) != str(b)
+                col = AMBER if diff else FG
+                for c, v in ((1, a), (2, b)):
+                    it = _item("" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)), self.editable, col)
+                    it.setData(QtCore.Qt.UserRole + 1, row.get("options"))
+                    _put(t, i, c, it)
+                _put(t, i, 3, _item("CHG" if diff else "", colour=AMBER))
+                diffs.append(diff)
+                if diff:
+                    m = re.search(r"\((\w+)\)", sec_title)
+                    changed.append(f"{m.group(1) if m else sec_title.title()} {row['label']}")
+            # Only changes: a row shows if it differs, a sub-heading if a row under it does
+            show = [True] * len(rows)
+            if only_changes:
+                for i, d in enumerate(diffs):
+                    if d is None:
+                        j = i + 1
+                        any_diff = False
+                        while j < len(diffs) and diffs[j] is not None:
+                            any_diff = any_diff or diffs[j]
+                            j += 1
+                        show[i] = any_diff
+                    else:
+                        show[i] = bool(d)
+            for i, sh in enumerate(show):
+                t.setRowHidden(i, not sh)
+            visible = any(show)
+            t.setVisible(visible)
+            lab.setVisible(visible)
+            self._size(t)
+        return changed
+
+
 class CarSetupTab(QtWidgets.QWidget):
     def __init__(self, hub: PlannerHub):
         super().__init__()
@@ -1409,35 +1705,11 @@ class CarSetupTab(QtWidgets.QWidget):
         self.changes = QtWidgets.QLabel("")
         self.changes.setWordWrap(True)
         lay.addWidget(self.changes)
-        scroll = QtWidgets.QScrollArea()
-        scroll.setWidgetResizable(True)
-        body = QtWidgets.QWidget()
-        cols = QtWidgets.QHBoxLayout(body)
-        self.tables = []                       # (table, rows)
         self.delegate = OptionsDelegate(self)
-        for panel in X.setup_layout(hub.template):
-            v = QtWidgets.QVBoxLayout()
-            for sec in panel:
-                lab = QtWidgets.QLabel(sec["title"])
-                lab.setStyleSheet(f"color:{BLUE}; font-weight:bold; padding-top:6px;")
-                v.addWidget(lab)
-                t = QtWidgets.QTableWidget(len(sec["rows"]), 4)
-                t.setHorizontalHeaderLabels(["Parameter", "Current", "Compared", ""])
-                t.verticalHeader().hide()
-                t.verticalHeader().setDefaultSectionSize(22)
-                t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-                t.horizontalHeader().setSectionResizeMode(3, QtWidgets.QHeaderView.Fixed)
-                t.horizontalHeader().resizeSection(3, 40)
-                t.setItemDelegate(self.delegate)
-                t.setFixedHeight(26 + 22 * len(sec["rows"]))
-                t.setVerticalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
-                t.itemChanged.connect(lambda it, tt=t: self._edited(tt, it))
-                v.addWidget(t)
-                self.tables.append((t, sec["rows"]))
-            v.addStretch(1)
-            cols.addLayout(v, 1)
-        scroll.setWidget(body)
-        lay.addWidget(scroll, 1)
+        self.sheet = SetupSheet(X.setup_layout(hub.template), editable=True, on_edit=self._edited,
+                                delegate=self.delegate)
+        self.tables = self.sheet.tables        # (table, rows)
+        lay.addWidget(self.sheet, 1)
         lab = QtWidgets.QLabel("Notes for the current setup")
         lab.setStyleSheet(f"color:{DIM};")
         lay.addWidget(lab)
@@ -1563,43 +1835,8 @@ class CarSetupTab(QtWidgets.QWidget):
                 cb.setCurrentText(cur or "")
             cur = self._setup(p.setup_current)
             cmp_ = self._setup(p.setup_compared)
-            n_changed, changed = 0, []
-            for t, rows in self.tables:
-                for i, row in enumerate(rows):
-                    if row.get("heading"):
-                        _put(t, i, 0, _item(row["label"], colour=DIM))
-                        for c in (1, 2, 3):
-                            _put(t, i, c, _item(""))
-                        continue
-                    _put(t, i, 0, _item(row["label"]))
-                    if row["fixed"]:
-                        fv = row["value"] if row["value"] is not None else "(from fuel ratio)" if row.get("formula") else ""
-                        if row.get("formula") and "C61" in (row.get("formula") or ""):
-                            r1 = cur.get("C61")
-                            r2 = cmp_.get("C61")
-                            fv = f"{float(r1) * 100:.1f}" if isinstance(r1, (int, float)) else "-"
-                            _put(t, i, 2, _item(f"{float(r2) * 100:.1f}" if isinstance(r2, (int, float)) else "-",
-                                                  colour=DIM))
-                        else:
-                            _put(t, i, 2, _item(str(fv), colour=DIM))
-                        _put(t, i, 1, _item(str(fv), colour=DIM))
-                        _put(t, i, 3, _item(""))
-                        continue
-                    a, b = cur.get(row["cell"]), cmp_.get(row["cell"])
-                    if a is None and row["value"] is not None:
-                        a = row["value"]
-                    if b is None and row["value"] is not None:
-                        b = row["value"]
-                    diff = a not in (None, "") and b not in (None, "") and str(a) != str(b)
-                    col = AMBER if diff else FG
-                    for c, v in ((1, a), (2, b)):
-                        it = _item("" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)), True, col)
-                        it.setData(QtCore.Qt.UserRole + 1, row.get("options"))
-                        _put(t, i, c, it)
-                    _put(t, i, 3, _item("CHG" if diff else "", colour=AMBER))
-                    if diff:
-                        n_changed += 1
-                        changed.append(row["label"])
+            changed = self.sheet.fill(cur, cmp_)
+            n_changed = len(changed)
             _key, path = self.hub._setups_file()
             n_ses = len(self.hub.session_setups)
             self.info.setText("")

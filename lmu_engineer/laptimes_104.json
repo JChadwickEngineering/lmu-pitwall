@@ -1,0 +1,327 @@
+{
+ "source": "Ohne Speed's LMU laptimes spreadsheet, 104% column (midpack race pace)",
+ "url": "https://docs.google.com/spreadsheets/d/e/2PACX-1vTN03UvJDm99byA6vQPZHKOCYVvfxLu1zkJAzdaKyROykzEKY2-Xl1rl1q5znZEf36m88dxMKsY2eaO/pubhtml",
+ "fetched": "2026-12-08",
+ "classes": [
+  "Hypercar",
+  "LMP2",
+  "LMP2 (ELMS)",
+  "LMP3",
+  "LMGT3",
+  "GTE"
+ ],
+ "layouts": {
+  "Bahrain (endurance)": {
+   "LMGT3": 151.88,
+   "Hypercar": 135.66,
+   "LMP3": 145.18,
+   "LMP2 (ELMS)": 136.37,
+   "LMP2": 140.92,
+   "GTE": 150.03
+  },
+  "Bahrain (outer)": {
+   "LMGT3": 75.26,
+   "Hypercar": 66.53,
+   "LMP3": 72.1,
+   "LMP2 (ELMS)": 67.44,
+   "LMP2": 69.85,
+   "GTE": 74.4
+  },
+  "Bahrain (paddock)": {
+   "LMGT3": 84.32,
+   "Hypercar": 74.36,
+   "LMP3": 80.3,
+   "LMP2 (ELMS)": 75.24,
+   "LMP2": 77.67,
+   "GTE": 82.87
+  },
+  "Bahrain (wec)": {
+   "LMGT3": 123.8,
+   "Hypercar": 109.38,
+   "LMP3": 117.95,
+   "LMP2 (ELMS)": 109.93,
+   "LMP2": 114.44,
+   "GTE": 123.02
+  },
+  "Barcelona": {
+   "LMGT3": 104.98,
+   "Hypercar": 92.01,
+   "LMP3": 98.36,
+   "LMP2 (ELMS)": 91.27,
+   "LMP2": 95.02,
+   "GTE": 104.22
+  },
+  "COTA": {
+   "LMGT3": 131.02,
+   "Hypercar": 116.43,
+   "LMP3": 124.51,
+   "LMP2 (ELMS)": 116.27,
+   "LMP2": 120.58,
+   "GTE": 128.23
+  },
+  "COTA (national)": {
+   "LMGT3": 93.97,
+   "Hypercar": 83.87,
+   "LMP3": 88.98,
+   "LMP2 (ELMS)": 84.01,
+   "LMP2": 87.27,
+   "GTE": 91.51
+  },
+  "Circuit de la Sarthe": {
+   "LMGT3": 244.22,
+   "Hypercar": 211.38,
+   "LMP3": 232.04,
+   "LMP2 (ELMS)": 212.72,
+   "LMP2": 221.91,
+   "GTE": 240.8
+  },
+  "Circuit de la Sarthe (straight)": {
+   "LMGT3": 228.07,
+   "Hypercar": 197.29,
+   "LMP3": 217.74,
+   "LMP2 (ELMS)": 198.42,
+   "LMP2": 206.64,
+   "GTE": 223.82
+  },
+  "Daytona": {
+   "LMGT3": 109.38,
+   "Hypercar": 96.48,
+   "LMP3": 104.49,
+   "LMP2 (ELMS)": 97.63,
+   "LMP2": 101.45,
+   "GTE": 107.95
+  },
+  "Fuji (chicane)": {
+   "LMGT3": 104.12,
+   "Hypercar": 91.71,
+   "LMP3": 98.36,
+   "LMP2 (ELMS)": 92.32,
+   "LMP2": 95.33,
+   "GTE": 103.21
+  },
+  "Fuji (classic)": {
+   "LMGT3": 100.07,
+   "Hypercar": 87.74,
+   "LMP3": 94.17,
+   "LMP2 (ELMS)": 88.23,
+   "LMP2": 91.01,
+   "GTE": 96.88
+  },
+  "Imola": {
+   "LMGT3": 106.45,
+   "Hypercar": 93.24,
+   "LMP3": 101.18,
+   "LMP2 (ELMS)": 94.06,
+   "LMP2": 98.18,
+   "GTE": 104.7
+  },
+  "Interlagos": {
+   "LMGT3": 97.44,
+   "Hypercar": 85.83,
+   "LMP3": 92.17,
+   "LMP2 (ELMS)": 86.33,
+   "LMP2": 89.49,
+   "GTE": 96.68
+  },
+  "Laguna Seca": {
+   "LMGT3": 85.09,
+   "Hypercar": 75.56,
+   "LMP3": 80.95,
+   "LMP2 (ELMS)": 75.01,
+   "LMP2": 77.25,
+   "GTE": 83.41
+  },
+  "Long Beach": {
+   "LMGT3": 81.92,
+   "Hypercar": 73.74,
+   "LMP3": 78.46,
+   "LMP2 (ELMS)": 74.81,
+   "LMP2": 76.39,
+   "GTE": 81.21
+  },
+  "Monza": {
+   "LMGT3": 113.29,
+   "Hypercar": 98.47,
+   "LMP3": 107.45,
+   "LMP2 (ELMS)": 99.9,
+   "LMP2": 103.57,
+   "GTE": 111.06
+  },
+  "Monza (curvagrande)": {
+   "LMGT3": 103.23,
+   "Hypercar": 89.54,
+   "LMP3": 97.7,
+   "LMP2 (ELMS)": 90.87,
+   "LMP2": 94.11,
+   "GTE": 101.45
+  },
+  "Paul Ricard": {
+   "LMGT3": 128.47,
+   "Hypercar": 112.91,
+   "LMP3": 121.55,
+   "LMP2 (ELMS)": 113.56,
+   "LMP2": 117.9,
+   "GTE": 128.06
+  },
+  "Paul Ricard (1A v2 short)": {
+   "LMGT3": 110.37,
+   "Hypercar": 97.45,
+   "LMP3": 104.99,
+   "LMP2 (ELMS)": 98.99,
+   "LMP2": 102.12,
+   "GTE": 108.72
+  },
+  "Paul Ricard (1A v2)": {
+   "LMGT3": 120.14,
+   "Hypercar": 105.25,
+   "LMP3": 113.48,
+   "LMP2 (ELMS)": 105.82,
+   "LMP2": 109.5,
+   "GTE": 117.63
+  },
+  "Paul Ricard (1A)": {
+   "LMGT3": 114.85,
+   "Hypercar": 100.31,
+   "LMP3": 108.65,
+   "LMP2 (ELMS)": 101.68,
+   "LMP2": 104.64,
+   "GTE": 112.56
+  },
+  "Paul Ricard (3A)": {
+   "LMGT3": 82.8,
+   "Hypercar": 72.89,
+   "LMP3": 78.59,
+   "LMP2 (ELMS)": 73.37,
+   "LMP2": 76.11,
+   "GTE": 81.23
+  },
+  "Portimao": {
+   "LMGT3": 107.69,
+   "Hypercar": 94.68,
+   "LMP3": 101.92,
+   "LMP2 (ELMS)": 95.48,
+   "LMP2": 98.56,
+   "GTE": 106.19
+  },
+  "Qatar": {
+   "LMGT3": 118.99,
+   "Hypercar": 103.62,
+   "LMP3": 110.92,
+   "LMP2 (ELMS)": 102.63,
+   "LMP2": 107.25,
+   "GTE": 116.89
+  },
+  "Qatar (short)": {
+   "LMGT3": 71.79,
+   "Hypercar": 62.02,
+   "LMP3": 67.35,
+   "LMP2 (ELMS)": 61.7,
+   "LMP2": 64.44,
+   "GTE": 70.52
+  },
+  "Road Atlanta": {
+   "LMGT3": 81.49,
+   "Hypercar": 71.75,
+   "LMP3": 77.04,
+   "LMP2 (ELMS)": 71.12,
+   "LMP2": 73.42,
+   "GTE": 81.41
+  },
+  "Sebring": {
+   "LMGT3": 125.11,
+   "Hypercar": 109.95,
+   "LMP3": 118.28,
+   "LMP2 (ELMS)": 109.75,
+   "LMP2": 114.23,
+   "GTE": 123.54
+  },
+  "Sebring (school)": {
+   "LMGT3": 65.34,
+   "Hypercar": 57.64,
+   "LMP3": 61.62,
+   "LMP2 (ELMS)": 57.34,
+   "LMP2": 59.55,
+   "GTE": 64.14
+  },
+  "Silverstone (GP)": {
+   "LMGT3": 122.97,
+   "Hypercar": 106.55,
+   "LMP3": 114.92,
+   "LMP2 (ELMS)": 106.18,
+   "LMP2": 111.16,
+   "GTE": 119.54
+  },
+  "Silverstone (International)": {
+   "LMGT3": 63.66,
+   "Hypercar": 55.71,
+   "LMP3": 59.77,
+   "LMP2 (ELMS)": 55.43,
+   "LMP2": 57.77,
+   "GTE": 62.04
+  },
+  "Silverstone (National)": {
+   "LMGT3": 55.13,
+   "Hypercar": 48.09,
+   "LMP3": 52.03,
+   "LMP2 (ELMS)": 48.14,
+   "LMP2": 50.02,
+   "GTE": 53.82
+  },
+  "Spa": {
+   "LMGT3": 143.15,
+   "Hypercar": 124.72,
+   "LMP3": 135.59,
+   "LMP2 (ELMS)": 125.92,
+   "LMP2": 130.62,
+   "GTE": 141.77
+  }
+ },
+ "cars": {
+  "Hypercar": [
+   "Alpine A424",
+   "Aston Martin Valkyrie",
+   "BMW M Hybrid V8",
+   "Cadillac V-Series.R",
+   "Ferrari 499P",
+   "Genesis GMR-001",
+   "Glickenhaus SCG 007",
+   "Isotta Fraschini Tipo 6",
+   "Lamborghini SC63",
+   "Peugeot 9x8 (wingless)",
+   "Peugeot 9x8 EVO",
+   "Porsche 963",
+   "Toyota GR010",
+   "Toyota TR010"
+  ],
+  "LMP2": [
+   "Oreca WEC"
+  ],
+  "LMP2 (ELMS)": [
+   "Oreca ELMS"
+  ],
+  "LMP3": [
+   "ADESS AD25",
+   "Duqueine D09",
+   "Ginetta G61-LT-P3 EVO",
+   "Ligier JS P325"
+  ],
+  "LMGT3": [
+   "Aston Martin V8 Vantage EVO",
+   "BMW M4",
+   "Corvette Z06",
+   "Ferrari 296",
+   "Ford Mustang",
+   "Lamborghini Huracan EVO II",
+   "Lexus RC F",
+   "McLaren 720s EVO",
+   "Mercedes-AMG",
+   "Porsche 992"
+  ],
+  "GTE": [
+   "Aston Martin",
+   "Corvette C8.R",
+   "Ferrari 488",
+   "Porsche RSR"
+  ]
+ }
+}

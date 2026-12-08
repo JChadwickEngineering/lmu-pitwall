@@ -7,7 +7,7 @@ a = Analysis(
     ["app.py"],
     pathex=["."],
     # read-only files the modules open relative to their own location
-    datas=[("circuits.json", "."), ("templates", "templates")],
+    datas=[("circuits.json", "."), ("laptimes_104.json", "."), ("templates", "templates")],
     hiddenimports=["win32com.client", "pythoncom", "pywintypes"],
     excludes=["tkinter", "matplotlib", "PyQt6", "PySide2", "PySide6", "IPython"],
     noarchive=False,

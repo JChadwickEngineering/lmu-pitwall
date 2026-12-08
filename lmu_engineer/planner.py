@@ -49,6 +49,7 @@ SETTINGS = [
 SPEC = {s[0]: s for s in SETTINGS}
 SRC_DEFAULT, SRC_GAME, SRC_MEASURED, SRC_PRACTICE, SRC_YOU, SRC_IMPORT, SRC_REFERENCE = (
     "default", "game", "measured", "practice", "you", "import", "reference")
+SRC_LAP104, SRC_CAR = "104pct", "car"     # the layout's 104% lap time; the car's known tank
 # a source never replaces one ranked above it: what you type beats tagged reference runs, which beat
 # whatever the live practice session measures
 RANK = {SRC_YOU: 3, SRC_IMPORT: 3, SRC_REFERENCE: 2}
@@ -182,6 +183,7 @@ class Plan:
         self.stints: List[Stint] = [Stint()]
         self.laps: List[Lap] = []
         self.track = ""
+        self.layout = ""                   # the circuit layout as Race setup lists it (race_data)
         self.car = ""
         self.klass = ""
         self.created = time.strftime("%Y-%m-%d %H:%M")
@@ -235,7 +237,8 @@ class Plan:
 
     # ------------------------------------------------------------------ persistence
     def to_json(self):
-        return {"version": 1, "track": self.track, "car": self.car, "class": self.klass, "created": self.created,
+        return {"version": 1, "track": self.track, "layout": self.layout, "car": self.car, "class": self.klass,
+                "created": self.created,
                 "settings": self.settings, "sources": self.sources,
                 "stints": [asdict(s) for s in self.stints], "laps": [asdict(x) for x in self.laps],
                 "setup_current": self.setup_current, "setup_compared": self.setup_compared, "stops": self.stops}
@@ -244,6 +247,7 @@ class Plan:
     def from_json(cls, j):
         p = cls()
         p.track, p.car, p.klass = j.get("track", ""), j.get("car", ""), j.get("class", "")
+        p.layout = j.get("layout", "")
         p.created = j.get("created", p.created)
         p.settings.update(j.get("settings", {}))
         p.sources = dict(j.get("sources", {}))
@@ -280,7 +284,7 @@ class Plan:
         p.sources = {k: v for k, v in self.sources.items() if v in (SRC_YOU, SRC_IMPORT)}
         p.stints = [Stint(driver=s.driver, tyre=s.tyre, corners=list(s.corners), laps=s.laps,
                           fuel_ratio=s.fuel_ratio, ve=s.ve) for s in self.stints] or [Stint()]
-        p.track, p.car, p.klass = self.track, self.car, self.klass
+        p.track, p.car, p.klass, p.layout = self.track, self.car, self.klass, self.layout
         p.setup_current, p.setup_compared = self.setup_current, self.setup_compared
         return p
 
@@ -393,7 +397,7 @@ class Plan:
     def taken(self, i):
         s = self.stints[i]
         if i == 0:
-            return 0
+            return 4                           # every race starts on a fresh set
         if s.tyre and self.stints[i - 1].tyre and s.tyre != self.stints[i - 1].tyre:
             return 4                           # a change of compound is all four
         return sum(1 for c in s.corners if c)

@@ -93,6 +93,32 @@ PLOTS = [
     ("gap_next", "Gap to the car ahead", "s", [("gap_next", "#ffd60a")], False, None, False),
 ]
 PLOT_IDS = [p[0] for p in PLOTS]
+# The Channels menus list the plots under these headings, in this order; a plot not named here goes last.
+GROUPS = [
+    ("Driver inputs", ["speed", "pedals", "throttle", "brake", "steer", "gear", "clutch", "lico", "steer_torque"]),
+    ("Engine and hybrid", ["rpm", "temps", "hybrid", "motor"]),
+    ("Fuel and energy", ["fuel", "ve"]),
+    ("Electronics", ["aids", "aids_active", "tc_detail"]),
+    ("Tyres", ["tyre_t", "tyre_carcass", "tyre_rim", "tyre_p", "tyre_w", "slip"]),
+    ("Brakes", ["brake_t", "brake_core", "brake_thick", "bias"]),
+    ("Chassis and suspension", ["ride", "ride4", "susp", "third", "arb", "g", "vert_g"]),
+    ("Track and race", ["lateral", "tl", "gap_next"]),
+]
+
+
+def grouped(plots):
+    """[(heading, [plot, ...]), ...] for a Channels menu, empty groups left out."""
+    by_id = {p[0]: p for p in plots}
+    out, seen = [], set()
+    for head, ids in GROUPS:
+        items = [by_id[i] for i in ids if i in by_id]
+        seen.update(p[0] for p in items)
+        if items:
+            out.append((head, items))
+    rest = [p for p in plots if p[0] not in seen]
+    if rest:
+        out.append(("Other", rest))
+    return out
 DEFAULT_PLOTS = [p[0] for p in PLOTS if p[6]]
 # Plots only LMU's telemetry files can fill (shared memory has no such field): ANALYSIS offers them, LIVE does not
 FILE_ONLY = {"slip", "brake_core", "brake_thick", "tyre_rim", "gap_next"}

@@ -30,7 +30,7 @@ import planner as P
 import results_xml as RX
 import session_analysis as SA
 import sources
-from analysis_ui import AnalysisWorkspace, distance_axis
+from analysis_ui import AnalysisWorkspace, channel_menu, distance_axis
 from excel_link import ExcelLink
 from library import Library, norm_track
 from recorder import SessionRecorder
@@ -271,14 +271,7 @@ class MainWindow(QtWidgets.QMainWindow):
         b.clicked.connect(self._save_ref)
         row.addWidget(b)
         self.ch_btn = QtWidgets.QPushButton("Channels")
-        menu = QtWidgets.QMenu(self)
-        self.plot_actions = {}
-        for pid, title, *_ in channels.LIVE_PLOTS:
-            a = menu.addAction(title)
-            a.setCheckable(True)
-            a.setChecked(pid in self.s["plots"])
-            a.toggled.connect(self._plots_changed)
-            self.plot_actions[pid] = a
+        menu, self.plot_actions = channel_menu(self, channels.LIVE_PLOTS, self.s["plots"], self._plots_changed)
         self.ch_btn.setMenu(menu)
         row.addWidget(self.ch_btn)
         side.addLayout(row)
