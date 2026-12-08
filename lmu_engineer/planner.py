@@ -47,14 +47,19 @@ SETTINGS = [
     ("race_temps", "Race temperatures", "", "", "text"),
 ]
 SPEC = {s[0]: s for s in SETTINGS}
-SRC_DEFAULT, SRC_GAME, SRC_MEASURED, SRC_PRACTICE, SRC_YOU, SRC_IMPORT = (
-    "default", "game", "measured", "practice", "you", "import")
+SRC_DEFAULT, SRC_GAME, SRC_MEASURED, SRC_PRACTICE, SRC_YOU, SRC_IMPORT, SRC_REFERENCE = (
+    "default", "game", "measured", "practice", "you", "import", "reference")
+# a source never replaces one ranked above it: what you type beats tagged reference runs, which beat
+# whatever the live practice session measures
+RANK = {SRC_YOU: 3, SRC_IMPORT: 3, SRC_REFERENCE: 2}
 
 
 def default_settings():
     s = {k: d for k, _l, _u, d, _k in SETTINGS}
     s["forecast"] = ["", "", "", "", ""]
     s["tyre_stock"] = {"Medium": 20, "Wet": 20}
+    s["deg"] = {}                      # compound -> lap time trend through a stint, s/lap
+    s["deg_src"] = {}
     s["drivers"] = []
     return s
 
@@ -195,11 +200,24 @@ class Plan:
         self.sources[key] = SRC_YOU
         self.dirty = True
 
+    def offer_deg(self, compound, value, source):
+        """Lap time trend for a compound, under the same rules as offer."""
+        deg = self.settings.setdefault("deg", {})
+        src = self.settings.setdefault("deg_src", {})
+        if value is None or RANK.get(src.get(compound), 0) > RANK.get(source, 0):
+            return False
+        value = round(float(value), 4)
+        if deg.get(compound) == value and src.get(compound) == source:
+            return False
+        deg[compound], src[compound] = value, source
+        self.dirty = True
+        return True
+
     def offer(self, key, value, source):
         """Fill a setting from the game or a measurement unless the user has typed one."""
         if value is None:
             return False
-        if self.sources.get(key) in (SRC_YOU, SRC_IMPORT):
+        if RANK.get(self.sources.get(key), 0) > RANK.get(source, 0):
             return False
         if isinstance(value, float):
             value = round(value, 3)
@@ -432,6 +450,10 @@ class Plan:
                     r.target, r.target_unit = r.fuel_l / dist, "L/lap"
             if laps:
                 r.stint_time = dist * r.lap_used if r.lap_used else None
+                deg = (self.settings.get("deg") or {}).get(s.tyre)
+                if r.stint_time and deg and not r.avg_lap:
+                    # planned stint: each lap slower than the last by the compound's trend
+                    r.stint_time += deg * dist * (dist - 1) / 2.0
                 r.stop_s = self.stop_time(i) if i > 0 else 0.0
                 if s.locked and s.started_et is not None and s.ended_et is not None:
                     r.start, r.end = s.started_et, s.ended_et

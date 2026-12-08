@@ -20,6 +20,7 @@ BG, PANEL, FG, DIM = "#0f1318", "#171c23", "#d5dbe3", "#7d8794"
 AMBER, RED, GREEN, BLUE = "#f5a524", "#e5484d", "#30a46c", "#4cc2ff"
 LOCKED_BG = "#1b2129"
 SRC_TEXT = {P.SRC_GAME: ("game", BLUE), P.SRC_MEASURED: ("measured", GREEN), P.SRC_PRACTICE: ("practice", GREEN),
+            P.SRC_REFERENCE: ("reference runs", GREEN),
             P.SRC_YOU: ("you", FG), P.SRC_IMPORT: ("imported", FG), P.SRC_DEFAULT: ("", DIM)}
 AUTO_KEYS = {"duration_s", "tank_l", "pit_loss_s", "refuel_lps", "tyre_s", "driver_s", "fuel_per_lap",
              "ve_per_lap", "start_lap_s"}
@@ -93,6 +94,7 @@ class PlannerHub(QtCore.QObject):
         self.headless = headless
         self.plan = P.Plan()
         self.setups: Dict[str, dict] = {}
+        self.session_setups: Dict[str, dict] = {}   # read-only, from LMU's files (set by the app)
         self.setups_key = ""
         self.stops = P.StopObserver()
         self.sug: Optional[P.Suggestion] = None
@@ -624,8 +626,10 @@ class RaceSetupTab(QtWidgets.QWidget):
         col2.addWidget(box)
         box = QtWidgets.QGroupBox("Tyre allocation")
         v = QtWidgets.QVBoxLayout(box)
-        self.tyres = QtWidgets.QTableWidget(0, 3)
-        self.tyres.setHorizontalHeaderLabels(["Compound", "Tyres available", "Used (plan)"])
+        self.tyres = QtWidgets.QTableWidget(0, 5)
+        self.tyres.setHorizontalHeaderLabels(["Compound", "Tyres available", "Used (plan)", "Trend s/lap", "From"])
+        self.tyres.setToolTip("Lap time trend: how much slower each lap of a stint gets (tyres and fuel burn "
+                              "together). Planned stints use it; stints with measured laps use their own average.")
         self.tyres.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         self.tyres.verticalHeader().hide()
         self.tyres.setMaximumHeight(130)
@@ -775,12 +779,25 @@ class RaceSetupTab(QtWidgets.QWidget):
         if getattr(self, "_loading", False):
             return
         st = {}
+        p = self.hub.plan
+        deg = dict(p.settings.get("deg") or {})
+        src = dict(p.settings.get("deg_src") or {})
         for r in range(self.tyres.rowCount()):
             n = (self.tyres.item(r, 0).text() if self.tyres.item(r, 0) else "").strip()
             c = _num(self.tyres.item(r, 1).text() if self.tyres.item(r, 1) else "0")
             if n:
                 st[n] = int(c or 0)
-        self.hub.plan.settings["tyre_stock"] = st
+                txt = (self.tyres.item(r, 3).text() if self.tyres.item(r, 3) else "").strip()
+                d = _num(txt)
+                if (d is not None or txt == "") and deg.get(n) != d:
+                    if d is None:
+                        deg.pop(n, None)
+                        src.pop(n, None)
+                    else:
+                        deg[n] = d
+                        src[n] = P.SRC_YOU
+        p.settings["tyre_stock"] = st
+        p.settings["deg"], p.settings["deg_src"] = deg, src
         self.hub.edited()
 
     def _forecast(self, i, text):
@@ -819,11 +836,17 @@ class RaceSetupTab(QtWidgets.QWidget):
             stock = list((p.settings.get("tyre_stock") or {}).items())
             if self.tyres.state() != QtWidgets.QAbstractItemView.EditingState:
                 self.tyres.setRowCount(len(stock))
+                deg = p.settings.get("deg") or {}
+                dsrc = p.settings.get("deg_src") or {}
                 for r, (n, c) in enumerate(stock):
                     self.tyres.setItem(r, 0, _item(n, True))
                     self.tyres.setItem(r, 1, _item(str(c), True))
                     u = used.get(n, 0)
                     self.tyres.setItem(r, 2, _item(f"{u} of {c}", colour=RED if u > c else FG))
+                    d = deg.get(n)
+                    self.tyres.setItem(r, 3, _item("" if d is None else f"{d:+.3f}", True))
+                    text, col = SRC_TEXT.get(dsrc.get(n, ""), (dsrc.get(n, ""), DIM))
+                    self.tyres.setItem(r, 4, _item(text, colour=col))
             dur = p.get("duration_s") or 0
             fc = list(p.settings.get("forecast") or [""] * 5)
             for i, (lab, cb) in enumerate(self.fc):
@@ -1438,7 +1461,17 @@ class CarSetupTab(QtWidgets.QWidget):
         self.refresh()
 
     def _names(self):
-        return sorted(self.hub.setups.keys())
+        return sorted(self.hub.setups.keys()) + list(self.hub.session_setups.keys())
+
+    def _setup(self, name):
+        return self.hub.setups.get(name) or self.hub.session_setups.get(name) or {}
+
+    def _typed(self, name):
+        """Session setups come from LMU's files and are read-only; say so and refuse."""
+        if name in self.hub.session_setups:
+            self.info.setText("Setups from sessions are read-only. Duplicate one to plan changes from it.")
+            return False
+        return True
 
     def _pick(self, attr, name):
         setattr(self.hub.plan, attr, name)
@@ -1461,16 +1494,16 @@ class CarSetupTab(QtWidgets.QWidget):
         cur = self.hub.plan.setup_current
         if not cur:
             return
-        name = self._ask("Duplicate setup", "Name of the copy", cur + " copy")
+        name = self._ask("Duplicate setup", "Name of the copy", cur.replace("Session: ", "") + " copy")
         if name and name not in self.hub.setups:
-            self.hub.setups[name] = dict(self.hub.setups.get(cur) or {})
+            self.hub.setups[name] = dict(self._setup(cur))
             self.hub.plan.setup_current = name
             self.hub.save_setups()
             self.hub.edited()
 
     def _rename(self):
         cur = self.hub.plan.setup_current
-        if not cur:
+        if not cur or not self._typed(cur):
             return
         name = self._ask("Rename setup", "New name", cur)
         if name and name not in self.hub.setups:
@@ -1484,7 +1517,7 @@ class CarSetupTab(QtWidgets.QWidget):
 
     def _delete(self):
         cur = self.hub.plan.setup_current
-        if not cur:
+        if not cur or not self._typed(cur):
             return
         if QtWidgets.QMessageBox.question(self, "Delete setup", f"Delete the setup '{cur}'?") \
                 != QtWidgets.QMessageBox.Yes:
@@ -1507,6 +1540,9 @@ class CarSetupTab(QtWidgets.QWidget):
             name = "Current" if item.column() == 1 else "Compared"
             self.hub.setups.setdefault(name, {})
             setattr(p, "setup_current" if item.column() == 1 else "setup_compared", name)
+        if not self._typed(name):
+            self.refresh()
+            return
         val = item.text().strip()
         num = _num(val)
         self.hub.setups.setdefault(name, {})[row["cell"]] = num if (num is not None and val) else val
@@ -1517,7 +1553,7 @@ class CarSetupTab(QtWidgets.QWidget):
         if self._loading:
             return
         name = self.hub.plan.setup_current
-        if not name:
+        if not name or name in self.hub.session_setups:
             return
         self.hub.setups.setdefault(name, {})["_notes"] = self.notes.toPlainText()
         self.hub.save_setups()
@@ -1536,8 +1572,8 @@ class CarSetupTab(QtWidgets.QWidget):
                     cb.clear()
                     cb.addItems(want)
                 cb.setCurrentText(cur or "")
-            cur = self.hub.setups.get(p.setup_current) or {}
-            cmp_ = self.hub.setups.get(p.setup_compared) or {}
+            cur = self._setup(p.setup_current)
+            cmp_ = self._setup(p.setup_compared)
             n_changed, changed = 0, []
             for t, rows in self.tables:
                 for i, row in enumerate(rows):
@@ -1576,14 +1612,17 @@ class CarSetupTab(QtWidgets.QWidget):
                         n_changed += 1
                         changed.append(row["label"])
             _key, path = self.hub._setups_file()
-            self.info.setText(f"Saved per track and car in setups/{os.path.basename(path)}. The game does not "
-                              f"share setup values, so they are typed in.")
+            n_ses = len(self.hub.session_setups)
+            self.info.setText(f"Typed setups are saved per track and car in setups/{os.path.basename(path)}. "
+                              + (f"{n_ses} setups from LMU's telemetry files at this track are listed as 'Session: ...' "
+                                 f"(read-only; Duplicate one to plan from it)." if n_ses else
+                                 "Setups you ran appear here as 'Session: ...' once LMU has recorded a session at this track."))
             self.changes.setText(f"<span style='color:{AMBER if n_changed else DIM}'>"
                                  + (f"{n_changed} changes against the compared setup: {', '.join(changed[:12])}"
                                     + ("..." if len(changed) > 12 else "") if n_changed
                                     else "No changes against the compared setup") + "</span>")
             if not self.notes.hasFocus():
-                txt = (self.hub.setups.get(p.setup_current) or {}).get("_notes", "")
+                txt = self._setup(p.setup_current).get("_notes", "")
                 if self.notes.toPlainText() != txt:
                     self.notes.setPlainText(txt)
         finally:

@@ -1,0 +1,158 @@
+{
+  "_note": "Turn numbers and sector lines per LMU layout, in metres from the start/finish line along the lap. Layouts match by name (layout or track) and length within 150 m. Each turn is [distance, number, name]; the name shows when Corner names is ticked. Numbering follows the official F1/WEC maps and the LMU track guides (Le Mans: the LMU guide's 1-21, with its Esses 4.1 and 4.2 shown as one turn 4; Sebring School and Bahrain Paddock have no published numbering and are numbered in lap order). Distances are apexes (steering peaks) measured from LMU telemetry; edit freely.",
+  "circuits": [
+    {
+      "names": ["Autodromo Nazionale Monza"], "L": 5762, "sectors": [1992.9, 3799.1],
+      "turns": [
+        [935, "T1", "Rettifilo"],
+        [970, "T2", "Rettifilo"],
+        [1400, "T3", "Curva Grande"],
+        [2150, "T4", "Roggia"],
+        [2195, "T5", "Roggia"],
+        [2500, "T6", "Lesmo 1"],
+        [2885, "T7", "Lesmo 2"],
+        [3960, "T8", "Ascari"],
+        [4050, "T9", "Ascari"],
+        [4160, "T10", "Ascari"],
+        [5250, "T11", "Alboreto (Parabolica)"]
+      ]
+    },
+    {
+      "names": ["Algarve International Circuit"], "L": 4617, "sectors": [977.4, 2585.3],
+      "turns": [
+        [394, "T1", "Primeira"],
+        [555, "T2", ""],
+        [730, "T3", "Lagos"],
+        [830, "T4", ""],
+        [1458, "T5", "Torre VIP"],
+        [1712, "T6", ""],
+        [1930, "T7", ""],
+        [2072, "T8", "Samsung"],
+        [2414, "T9", "Craig Jones"],
+        [2650, "T10", "Portimao"],
+        [2752, "T11", ""],
+        [2928, "T12", ""],
+        [3192, "T13", ""],
+        [3422, "T14", "Sagres"],
+        [3832, "T15", "Galp"]
+      ]
+    },
+    {
+      "names": ["Bahrain International Circuit"], "L": 5367, "sectors": [1714.5, 3976.9],
+      "turns": [
+        [738, "T1", ""],
+        [796, "T2", ""],
+        [962, "T3", ""],
+        [1525, "T4", ""],
+        [1710, "T5", ""],
+        [1912, "T6", ""],
+        [2016, "T7", ""],
+        [2272, "T8", "Hairpin"],
+        [2490, "T9", ""],
+        [2740, "T10", ""],
+        [3462, "T11", ""],
+        [3860, "T12", ""],
+        [4146, "T13", ""],
+        [4922, "T14", ""],
+        [4990, "T15", ""]
+      ]
+    },
+    {
+      "names": ["Bahrain Paddock Circuit"], "L": 3793, "sectors": [1233.7, 2399.8],
+      "turns": [
+        [734, "T1", ""],
+        [826, "T2", ""],
+        [998, "T3", ""],
+        [1150, "T4", ""],
+        [1884, "T5", ""],
+        [2062, "T6", ""],
+        [2276, "T7", ""],
+        [2544, "T8", ""],
+        [3342, "T9", ""],
+        [3420, "T10", ""]
+      ]
+    },
+    {
+      "names": ["Circuit de la Sarthe"], "L": 13611, "sectors": [1896.4, 7725.1],
+      "turns": [
+        [620, "T1", "Dunlop curve"],
+        [834, "T2", "Dunlop chicane"],
+        [890, "T3", "Dunlop chicane"],
+        [1460, "T4", "Esses de la Foret"],
+        [1620, "T5", "Esses de la Foret"],
+        [1900, "T6", "Tertre Rouge"],
+        [4134, "T7", "Mulsanne chicane 1"],
+        [6112, "T8", "Mulsanne chicane 2"],
+        [7738, "T9", "Mulsanne corner"],
+        [9644, "T10", "Indianapolis"],
+        [9830, "T11", "Indianapolis"],
+        [10152, "T12", "Arnage"],
+        [11250, "T13", "No name"],
+        [11540, "T14", "Porsche curves"],
+        [11900, "T15", "Porsche curves"],
+        [12180, "T16", "Porsche curves"],
+        [12440, "T17", "Karting"],
+        [13244, "T18", "Ford chicane 1"],
+        [13318, "T19", "Ford chicane 1"],
+        [13400, "T20", "Ford chicane 2"],
+        [13436, "T21", "Ford chicane 2"]
+      ]
+    },
+    {
+      "names": ["Circuit de Spa-Francorchamps", "Circuit de Spa-Francorchamps Endurance"], "L": 6968, "sectors": [2164.7, 4929.8],
+      "turns": [
+        [270, "T1", "La Source"],
+        [886, "T2", "Eau Rouge"],
+        [1030, "T3", "Raidillon"],
+        [1180, "T4", "Raidillon"],
+        [2302, "T5", "Les Combes"],
+        [2378, "T6", "Les Combes"],
+        [2520, "T7", "Malmedy"],
+        [2940, "T8", "Bruxelles"],
+        [3188, "T9", "Speakers corner"],
+        [3732, "T10", "Pouhon"],
+        [3940, "T11", "Pouhon"],
+        [4410, "T12", "Fagnes"],
+        [4560, "T13", "Fagnes"],
+        [4804, "T14", "Campus"],
+        [5044, "T15", "Stavelot (Paul Frere)"],
+        [5710, "T16", "Blanchimont"],
+        [6086, "T17", "Blanchimont"],
+        [6608, "T18", "Bus Stop"],
+        [6678, "T19", "Bus Stop"]
+      ]
+    },
+    {
+      "names": ["Fuji Speedway"], "L": 4516, "sectors": [1866.5, 2996.3],
+      "turns": [
+        [740, "T1", "TGR corner"],
+        [936, "T2", ""],
+        [1306, "T3", "Coca-Cola"],
+        [1540, "T4", "100R"],
+        [1716, "T5", "100R"],
+        [2012, "T6", "Hairpin"],
+        [2164, "T7", "Hairpin"],
+        [2294, "T8", ""],
+        [2550, "T9", "300R"],
+        [2830, "T10", "Dunlop"],
+        [2888, "T11", "Dunlop"],
+        [3052, "T12", "Dunlop"],
+        [3156, "T13", ""],
+        [3312, "T14", "Netz"],
+        [3410, "T15", "Netz"],
+        [3702, "T16", "Panasonic"]
+      ]
+    },
+    {
+      "names": ["Sebring School Circuit"], "L": 3066, "sectors": [1029.6, 1572.1],
+      "turns": [
+        [540, "T1", ""],
+        [864, "T2", ""],
+        [1010, "T3", ""],
+        [1240, "T4", ""],
+        [1478, "T5", ""],
+        [2615, "T6", ""]
+      ]
+    }
+  ]
+}
