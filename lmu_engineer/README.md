@@ -76,8 +76,11 @@ and shown as one session.
   - Lap selector: pick the session, then tick Selected to compare a lap (up to 6, from any sessions); the
     box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue, 3 green. Columns: Lap #,
     sectors 1 to 3, lap time, delta to the fastest lap. Sectors and lap times are purple for the session
-    best, green when faster than lap 1, white when slower; out, in and invalid laps are grey. The list under
-    the table holds the compared laps: double-click one to make it the baseline, Delete to remove it.
+    best, green when faster than lap 1, white when slower. *Hide invalid laps* (on by default) hides out,
+    in, part and invalid laps; shown, they are grey. Untick a lap to drop it from the comparison.
+  - *Corner names* shows corner names instead of turn numbers where the names are known (also on Track map).
+  - The map under the selector is plain: the track, start/finish and sector lines, turn numbers and each
+    compared lap's car at the bar. Racing lines and map options are on the Track map tab.
   - Traces show the delta to the baseline, corner labels on the strip above and the sector lines (yellow
     dashed).
   - A white bar runs across every trace: drag it, click a trace or the map to move it, or use the arrow
@@ -96,10 +99,11 @@ and shown as one session.
     (x0.25 to x4).
   - Corner table: minimum speed and where, braking point, throttle pick-up and time through each corner.
     Click a row to zoom the map to the corner.
-- Both maps draw the start/finish line (white) and the sector lines (yellow), and label the corners.
+- Both maps draw the start/finish line (white, S/F) and the sector lines (yellow, S1 and S2 at the end of
+  sectors 1 and 2), and label the corners with turn numbers.
   - Sector lines come from LMU's own sector counter in the session's file (or another session on the same
     layout), else from `circuits.json`.
-  - Corners come from `circuits.json` (official numbers, or names at Le Mans and Spa), else the live tool's
+  - Corners come from `circuits.json` (turn numbers, with names where known), else the live tool's
     track file, else are detected from the lap's curvature. Corners close together share a label (T8-10).
 - Laps from LMU's files are drawn on one map origin, so laps from different sessions line up. The tool's own
   recordings use the game's world coordinates and are not drawn on the same map as LMU laps.
@@ -115,7 +119,8 @@ Race reference runs
 
 ## Circuit table (`circuits.json`)
 - One record per LMU layout: the names it matches (layout or track name), its length, the sector lines and
-  the turns as `[distance m, label, name]`. A layout matches when the name matches and the length is within
+  the turns as `[distance m, number, name]`. Le Mans has no official numbering: its turns are numbered in
+  lap order. A layout matches when the name matches and the length is within
   150 m.
 - Distances are apexes measured from LMU telemetry. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
   Fuji and the Sebring School circuit are in it; edit a label or distance in the file and reopen the tool.

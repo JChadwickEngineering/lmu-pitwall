@@ -126,6 +126,7 @@ class AnalysisState(QtCore.QObject):
     laps_changed = QtCore.pyqtSignal()
     tags_changed = QtCore.pyqtSignal()
     cursor = QtCore.pyqtSignal(float)
+    names_changed = QtCore.pyqtSignal()
 
     def __init__(self, root, library: Library, settings: dict):
         super().__init__()
@@ -135,6 +136,8 @@ class AnalysisState(QtCore.QObject):
         self.s.setdefault("an_correct", True)
         self.s.setdefault("an_effect", {})
         self.s.setdefault("an_slow_pct", 3.0)
+        self.s.setdefault("an_corner_names", False)
+        self.s.setdefault("an_hide_invalid", True)
         self.current: Optional[Entry] = None
         self.laps: List[Tuple[str, int]] = []
         self._traces: Dict[tuple, Optional[dict]] = {}
@@ -207,6 +210,18 @@ class AnalysisState(QtCore.QObject):
     def corner_name(self, entry: Entry, label: str) -> str:
         c = circuit_info(entry.main)
         return next((str(t[2]) for t in c["turns"] if len(t) > 2 and t[1] == label), "") if c else ""
+
+    def corner_labels(self, entry: Entry, tr: Optional[dict] = None):
+        """corners() as shown: turn numbers, or the corner's name where known when Corner names is on."""
+        cs = self.corners(entry, tr)
+        if not self.s["an_corner_names"]:
+            return cs
+        return [(d, self.corner_name(entry, lab) or lab) for d, lab in cs]
+
+    def set_names(self, on: bool):
+        if bool(on) != bool(self.s["an_corner_names"]):
+            self.s["an_corner_names"] = bool(on)
+            self.names_changed.emit()
 
     def sectors(self, entry: Entry) -> List[float]:
         """Sector line distances: from LMU's own sector events in this session, another session of the
@@ -750,24 +765,32 @@ class LapSelector(QtWidgets.QWidget):
         if extra is not None:
             row.addWidget(extra)
         lay.addLayout(row)
+        row2 = QtWidgets.QHBoxLayout()
+        self.hide_invalid = QtWidgets.QCheckBox("Hide invalid laps")
+        self.hide_invalid.setToolTip("Hide out, in, part and invalid laps")
+        self.hide_invalid.setChecked(bool(st.s["an_hide_invalid"]))
+        self.hide_invalid.toggled.connect(self._hide_toggled)
+        row2.addWidget(self.hide_invalid)
+        self.names = QtWidgets.QCheckBox("Corner names")
+        self.names.setToolTip("Show corner names instead of turn numbers where the names are known")
+        self.names.setChecked(bool(st.s["an_corner_names"]))
+        self.names.toggled.connect(st.set_names)
+        st.names_changed.connect(lambda: self.names.setChecked(bool(st.s["an_corner_names"])))
+        row2.addWidget(self.names)
+        row2.addStretch(1)
+        lay.addLayout(row2)
         self.laps = _table(["Lap #", "Sector 1", "Sector 2", "Sector 3", "Laptime", "Delta to FL", "Selected"])
         self.laps.itemChanged.connect(self._lap_ticked)
         self.laps.setStyleSheet(TICK_STYLE)
         lay.addWidget(self.laps, 1)
         self.legend = QtWidgets.QLabel(
             f"<span style='color:{PURPLE}'>Purple</span> session best, <span style='color:{GREEN}'>green</span> "
-            f"faster than lap 1, white slower, grey not a timed lap. Double-click a compared lap below to make it "
-            f"the baseline.")
+            f"faster than lap 1, white slower, grey not a timed lap. Selected 1 is the baseline (red), 2 blue, "
+            f"3 green.")
         self.legend.setTextFormat(QtCore.Qt.RichText)
         self.legend.setWordWrap(True)
         self.legend.setStyleSheet(f"color:{DIM};")
         lay.addWidget(self.legend)
-        self.compared = QtWidgets.QListWidget()
-        self.compared.setMaximumHeight(96)
-        self.compared.setToolTip("Compared laps in order. Double-click: make it the baseline. Delete: remove it.")
-        self.compared.itemDoubleClicked.connect(lambda it: self.st.make_reference(self.compared.row(it)))
-        self.compared.installEventFilter(self)
-        lay.addWidget(self.compared)
         self.lap_note = QtWidgets.QLabel("")
         self.lap_note.setStyleSheet(f"color:{AMBER};")
         self.lap_note.hide()
@@ -777,11 +800,9 @@ class LapSelector(QtWidgets.QWidget):
         st.laps_changed.connect(self._fill_laps)
         self._sessions()
 
-    def eventFilter(self, obj, ev):
-        if obj is self.compared and ev.type() == QtCore.QEvent.KeyPress and ev.key() == QtCore.Qt.Key_Delete:
-            self.st.remove_lap(self.compared.currentRow())
-            return True
-        return super().eventFilter(obj, ev)
+    def _hide_toggled(self, on):
+        self.st.s["an_hide_invalid"] = bool(on)
+        self._fill_laps()
 
     def _note(self, text):
         self.lap_note.setText(text)
@@ -821,12 +842,12 @@ class LapSelector(QtWidgets.QWidget):
 
         Purple: the session's best sector or lap; green: faster than the baseline (selection 1);
         white: slower. Out, in, part and invalid laps are grey and never coloured."""
-        self._fill_compared()
         e = self.st.current
         if e is None:
             self.laps.setRowCount(0)
             return
         laps = e.main["laps"]
+        shown = [x for x in laps if x["valid"] and x["time"]] if self.hide_invalid.isChecked() else laps
         timed = [x for x in laps if x["valid"] and x["time"]]
         fl = min((x["time"] for x in timed), default=None)
         best_sec = [min((x["sectors"][k] for x in timed if x["sectors"][k]), default=None) for k in range(3)]
@@ -845,8 +866,8 @@ class LapSelector(QtWidgets.QWidget):
 
         self._loading = True
         try:
-            self.laps.setRowCount(len(laps))
-            for i, x in enumerate(laps):
+            self.laps.setRowCount(len(shown))
+            for i, x in enumerate(shown):
                 ok = bool(x["valid"] and x["time"])
                 kind = x["kind"] or ("" if x["valid"] else "invalid")
                 self.laps.setItem(i, 0, _item(f"{x['n']}" + (f"  {kind}" if kind else ""), colour=FG if ok else DIM))
@@ -876,14 +897,6 @@ class LapSelector(QtWidgets.QWidget):
             _fit(self.laps)
         finally:
             self._loading = False
-
-    def _fill_compared(self):
-        self.compared.clear()
-        for i, (eid, n) in enumerate(self.st.laps):
-            it = QtWidgets.QListWidgetItem(f"{i + 1}  " + self.st.label(eid, n)
-                                           + ("" if self.st.trace(eid, n) is not None else "  (no trace)"))
-            it.setForeground(QtGui.QColor(LAP_COLOURS[i % len(LAP_COLOURS)]))
-            self.compared.addItem(it)
 
     def _lap_ticked(self, it):
         e = self.st.current
@@ -972,7 +985,7 @@ def _merge_corners(cs, gap):
 
 def _sector_names(sd):
     """[(distance, label)] for the start/finish line and each sector line."""
-    return [(0.0, "S/F")] + [(x, f"S{k + 1}/S{k + 2}") for k, x in enumerate(sd)]
+    return [(0.0, "S/F")] + [(x, f"S{k + 1}") for k, x in enumerate(sd)]
 
 
 def _fmt_val(v, step=False, unit=""):
@@ -1034,10 +1047,11 @@ class LapMap(QtWidgets.QWidget):
     """The compared laps on the track map: each lap's racing line, the quickest lap per mini-sector or one
     lap coloured by a channel, and every lap's car where the cursor is."""
 
-    def __init__(self, st: AnalysisState, settings: dict):
+    def __init__(self, st: AnalysisState, settings: dict, plain: bool = False):
         super().__init__()
         self.st = st
         self.s = settings
+        self.plain = plain                     # Laps tab: only the track and the cars, no controls
         self.s.setdefault("an_map_show", "lines")
         lay = QtWidgets.QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -1078,6 +1092,9 @@ class LapMap(QtWidgets.QWidget):
         b.clicked.connect(self.whole)
         row2.addWidget(b)
         lay.addLayout(row2)
+        if plain:
+            for w in (self.show_cb, self.lap_cb, self.seg, self.when, self.follow, b):
+                w.hide()
         self.map = MapView()
         self.map.clicked.connect(self._clicked)
         lay.addWidget(self.map, 1)
@@ -1086,10 +1103,12 @@ class LapMap(QtWidgets.QWidget):
         self.info.setTextFormat(QtCore.Qt.RichText)
         self.info.setStyleSheet(f"color:{DIM};")
         lay.addWidget(self.info)
+        self.info.setVisible(not plain)
         self.markers = pg.ScatterPlotItem(pxMode=True)
         self._lt, self._hidden, self._notes = [], [], []
         st.laps_changed.connect(self.reload)
         st.cursor.connect(self.set_cursor)
+        st.names_changed.connect(self.draw)
         self.reload()
 
     # -- drawing
@@ -1115,7 +1134,7 @@ class LapMap(QtWidgets.QWidget):
 
     def draw(self):
         self.map.clear()
-        mode = self.show_cb.currentData() or "lines"
+        mode = "track" if self.plain else (self.show_cb.currentData() or "lines")
         self.lap_cb.setVisible(mode.startswith("ch:"))
         self.seg.setVisible(mode == "fastest")
         lt = self._lt
@@ -1150,7 +1169,7 @@ class LapMap(QtWidgets.QWidget):
             pick = self.lap_cb.currentData()
             chan = next((x for x in lt if (x[1], x[2]) == pick), lt[0])
             notes.append(self._colour_by(chan, mode[3:], ref))
-        for j, (col, eid, n, tr) in reversed(list(enumerate(lt))):         # the baseline drawn last, on top
+        for j, (col, eid, n, tr) in reversed(list(enumerate(lt)) if mode != "track" else []):
             if chan is not None and (eid, n) == (chan[1], chan[2]):
                 continue
             self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
@@ -1166,7 +1185,7 @@ class LapMap(QtWidgets.QWidget):
             t.setPos(x1, y1)
             self.map.addItem(t)
         L_map = float(ref["d"][-1])
-        for d, lab in _merge_corners(self.st.corners(e0, ref) if e0 else [], max(130.0, L_map * 0.02)):
+        for d, lab in _merge_corners(self.st.corner_labels(e0, ref) if e0 else [], max(130.0, L_map * 0.025)):
             p = _xy_at(ref, d)
             if p:
                 t = pg.TextItem(lab, color="#ffffff", anchor=(0.5, 1.5))
@@ -1239,6 +1258,8 @@ class LapMap(QtWidgets.QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        if self.plain or not self.follow.isChecked():
+            QtCore.QTimer.singleShot(0, self.whole)        # fit the lap to the size the map now has
         self.set_cursor(self.st.cursor_d)
 
     def _clicked(self, x, y):
@@ -1255,7 +1276,7 @@ class LapMap(QtWidgets.QWidget):
                 self.follow.blockSignals(False)
             x, y = self._lt[0][3]["x"], self._lt[0][3]["y"]
             span = max(np.nanmax(x) - np.nanmin(x), np.nanmax(y) - np.nanmin(y))
-            self.map.zoom_to(x, y, margin=max(60.0, 0.09 * float(span)))     # room for labels at the edges
+            self.map.zoom_to(x, y, margin=max(60.0, 0.11 * float(span)))     # room for labels at the edges
 
     def zoom_section(self, a, b, margin=30.0):
         if self._lt:
@@ -1290,7 +1311,7 @@ class LapsTab(QtWidgets.QWidget):
         left = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.selector = LapSelector(st, self.ch_btn)
         left.addWidget(self.selector)
-        self.lapmap = LapMap(st, settings)
+        self.lapmap = LapMap(st, settings, plain=True)
         left.addWidget(self.lapmap)
         left.setSizes([430, 470])
         split.addWidget(left)
@@ -1315,6 +1336,7 @@ class LapsTab(QtWidgets.QWidget):
         self._quiet = False
         self._L = 1.0
         st.laps_changed.connect(self.redraw)
+        st.names_changed.connect(self.redraw)
         st.cursor.connect(self._cursor)
         self.gl.scene().sigMouseClicked.connect(self._clicked)
         self.redraw()
@@ -1356,7 +1378,7 @@ class LapsTab(QtWidgets.QWidget):
         strip.setYRange(0, 1, padding=0)
         e0 = self.st.entry(lt[0][1])
         corners = self.st.corners(e0, ref) if e0 else []
-        self._corner_labels = _merge_corners(corners, L * 0.008)
+        self._corner_labels = _merge_corners(self.st.corner_labels(e0, ref) if e0 else [], L * 0.008)
         self._label_items = []
         sectors = self.st.sectors(e0)[:] if e0 else []
         for d in sectors:
@@ -1549,6 +1571,12 @@ class TrackMapTab(QtWidgets.QWidget):
         lab.setWordWrap(True)
         lab.setStyleSheet(f"color:{DIM};")
         rv.addWidget(lab)
+        self.names = QtWidgets.QCheckBox("Corner names")
+        self.names.setToolTip("Show corner names beside the turn numbers where the names are known")
+        self.names.setChecked(bool(st.s["an_corner_names"]))
+        self.names.toggled.connect(st.set_names)
+        st.names_changed.connect(lambda: self.names.setChecked(bool(st.s["an_corner_names"])))
+        rv.addWidget(self.names)
         self.table = _table(["Corner", "Lap", "Min km/h", "at m", "Brake at m", "Throttle at m", "Time s", "vs ref s"])
         self.table.cellClicked.connect(self._row)
         rv.addWidget(self.table, 1)
@@ -1562,6 +1590,7 @@ class TrackMapTab(QtWidgets.QWidget):
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._tick)
         st.laps_changed.connect(self.reload)
+        st.names_changed.connect(self._corner_table)
         st.cursor.connect(self._cursor)
         self.reload()
 
@@ -1630,7 +1659,7 @@ class TrackMapTab(QtWidgets.QWidget):
                 if m is None:
                     continue
                 dt = (m["time"] - ref["time"]) if (ref and m["time"] is not None and ref["time"] is not None) else None
-                name = self.st.corner_name(e0, lab) if e0 else ""
+                name = self.st.corner_name(e0, lab) if (e0 and self.st.s["an_corner_names"]) else ""
                 rows.append((col, m, [lab + (f"  {name}" if name and name not in lab else ""), self.st.label(eid, n, True), fnum(m["min_speed"], "{:.0f}"),
                                       fnum(m["min_at"], "{:.0f}"), fnum(m["brake_at"], "{:.0f}"),
                                       fnum(m["throttle_at"], "{:.0f}"), fnum(m["time"], "{:.3f}"),
