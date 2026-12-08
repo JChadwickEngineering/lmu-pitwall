@@ -1,0 +1,1612 @@
+"""Analysis workspace: past sessions for analysis and race preparation.
+
+Tabs: Sessions (library, runs, laps, tags), Stints (degradation, fuel, tyres, race reference),
+Laps (traces of laps from any sessions overlaid, a draggable cursor bar with the values at it, and
+the map with every car at the bar), Track map (racing lines, quickest lap per mini-sector or a
+channel, the cars at a lap distance, corner figures), Setups
+(two sessions' setups side by side) and Race summary (stops, stints, gaps after each stop).
+"""
+import json
+import math
+import os
+from typing import Dict, List, Optional, Tuple
+
+import numpy as np
+import pyqtgraph as pg
+from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
+
+import channels
+import lmu_files
+import recorder
+import session_analysis as SA
+from library import Entry, Library, norm_track
+from planner_ui import AMBER, BLUE, DIM, FG, GREEN, RED, _item
+
+LAP_COLOURS = ["#ffd60a", "#4cc2ff", "#e5484d", "#30a46c", "#c77dff", "#f76b15"]
+RUN_COLOURS = ["#4cc2ff", "#f5a524", "#30a46c", "#e5484d", "#c77dff", "#12a594", "#d6409f", "#8e4ec6"]
+W_COL = channels.W_COL
+MAX_LAPS = 6
+EXTRA_PLOTS = [("lateral", "Distance from track centre", "m, + is right", [("lateral", "#d5dbe3")], False, None, False)]
+COLOUR_BY = [("speed", "Speed"), ("throttle", "Throttle"), ("brake", "Brake"), ("gear", "Gear"),
+             ("lat_g", "Lateral g"), ("long_g", "Longitudinal g"), ("delta", "Delta to reference"),
+             ("tc_active", "TC active"), ("abs_active", "ABS active"), ("steer", "Steering"),
+             ("tyre_t_FL", "Tyre temperature FL"), ("tyre_t_FR", "Tyre temperature FR"),
+             ("tyre_t_RL", "Tyre temperature RL"), ("tyre_t_RR", "Tyre temperature RR"),
+             ("ride_f", "Front ride height"), ("ride_r", "Rear ride height")]
+CMAP = pg.ColorMap([0.0, 0.5, 1.0], [(62, 99, 221), (245, 165, 36), (229, 72, 77)])
+DELTA_MAP = pg.ColorMap([0.0, 0.5, 1.0], [(48, 164, 108), (90, 100, 115), (229, 72, 77)])
+
+
+def fmt_lap(t):
+    if t is None or (isinstance(t, float) and math.isnan(t)) or t <= 0:
+        return "-"
+    m, s = divmod(t, 60)
+    return f"{int(m)}:{s:06.3f}"
+
+
+def fnum(v, fmt="{:.2f}"):
+    return "-" if v is None or (isinstance(v, float) and math.isnan(v)) else fmt.format(v)
+
+
+def _code(name):
+    parts = [p for p in (name or "").replace(".", " ").split() if p]
+    return (parts[-1][:3] if parts else "?").upper()
+
+
+def _table(cols, stretch=False):
+    t = QtWidgets.QTableWidget(0, len(cols))
+    t.setHorizontalHeaderLabels(cols)
+    t.verticalHeader().hide()
+    t.verticalHeader().setDefaultSectionSize(22)
+    t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectRows)
+    t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+    t.horizontalHeader().setSectionResizeMode(
+        QtWidgets.QHeaderView.Stretch if stretch else QtWidgets.QHeaderView.Interactive)
+    return t
+
+
+def _fit(t):
+    t.resizeColumnsToContents()
+    for c in range(t.columnCount()):
+        t.setColumnWidth(c, min(t.columnWidth(c) + 8, 260))
+
+
+def _plot(title, unit=""):
+    p = pg.PlotItem()
+    p.setTitle(f"<span style='color:{DIM}'>{title}" + (f" ({unit})" if unit else "") + "</span>",
+               size="9pt", justify="left")
+    p.showGrid(x=True, y=True, alpha=0.15)
+    p.setMenuEnabled(False)
+    p.hideButtons()
+    p.getAxis("left").setWidth(46)
+    p.getAxis("left").enableAutoSIPrefix(False)
+    p.getAxis("bottom").enableAutoSIPrefix(False)
+    return p
+
+
+def track_file_corners(root, track, L):
+    """Corner labels saved by the live tool (tracks/<track>.json), if the layout matches."""
+    safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in track or "").strip()
+    try:
+        with open(os.path.join(root, "tracks", f"{safe}.json")) as f:
+            j = json.load(f)
+    except Exception:
+        return []
+    if abs(float(j.get("track_len", L)) - L) > 60:
+        return []
+    return [(float(t["dist"]), str(t["label"])) for t in j.get("turns", []) if t.get("label")]
+
+
+# ====================================================================== shared state
+class AnalysisState(QtCore.QObject):
+    entries_changed = QtCore.pyqtSignal()
+    session_changed = QtCore.pyqtSignal()
+    laps_changed = QtCore.pyqtSignal()
+    tags_changed = QtCore.pyqtSignal()
+    cursor = QtCore.pyqtSignal(float)
+
+    def __init__(self, root, library: Library, settings: dict):
+        super().__init__()
+        self.root = root
+        self.lib = library
+        self.s = settings
+        self.s.setdefault("an_correct", True)
+        self.s.setdefault("an_effect", {})
+        self.s.setdefault("an_slow_pct", 3.0)
+        self.current: Optional[Entry] = None
+        self.laps: List[Tuple[str, int]] = []
+        self._traces: Dict[tuple, Optional[dict]] = {}
+        self._corners: Dict[str, list] = {}
+        self.cursor_d = 0.0                       # lap distance of the cursor, shared by every tab
+        self.cursor.connect(self._keep_cursor)
+
+    def _keep_cursor(self, d):
+        self.cursor_d = float(d)
+
+    # -- lookups
+    def entry(self, eid) -> Optional[Entry]:
+        return self.lib.entry(eid)
+
+    def lap(self, eid, n) -> Optional[dict]:
+        e = self.entry(eid)
+        if e is None:
+            return None
+        return next((x for x in e.main["laps"] if x["n"] == n), None)
+
+    def trace(self, eid, n) -> Optional[dict]:
+        key = (eid, n)
+        if key not in self._traces:
+            e, lap = self.entry(eid), self.lap(eid, n)
+            tr = None
+            if e is not None and lap is not None:
+                try:
+                    tr = self.lib.trace(e, lap)
+                except Exception as ex:
+                    self.lib.errors[eid] = repr(ex)
+            self._traces[key] = tr
+            if len(self._traces) > 40:
+                self._traces.pop(next(iter(self._traces)))
+        return self._traces[key]
+
+    def label(self, eid, n, short=False):
+        e, lap = self.entry(eid), self.lap(eid, n)
+        if e is None or lap is None:
+            return f"{eid} lap {n}"
+        m = e.main
+        day = m.get("start", "")[5:16].replace("T", " ")
+        head = f"{m['type']} {day}"
+        if short:
+            return f"{head} L{n} {fmt_lap(lap['time'])}"
+        return f"{head} {m['track'][:18]} L{n} {fmt_lap(lap['time'])} {_code(lap['driver'])}"
+
+    def effect(self, klass) -> float:
+        return float(self.s["an_effect"].get(klass or "?", SA.fuel_effect_default(klass)))
+
+    def corners(self, entry: Entry, tr: Optional[dict] = None):
+        m = entry.main
+        key = norm_track(m["track"])
+        if key in self._corners:
+            return self._corners[key]
+        cs = track_file_corners(self.root, m["track"], m["L"])
+        if not cs and tr is not None and "x" in tr:
+            cs = SA.detect_corners(tr["x"], tr["y"], m["L"])
+        if cs:
+            self._corners[key] = cs
+        return cs
+
+    # -- selection
+    def set_current(self, entry: Optional[Entry]):
+        self.current = entry
+        self.session_changed.emit()
+
+    def add_lap(self, eid, n):
+        if (eid, n) in self.laps:
+            return
+        if len(self.laps) >= MAX_LAPS:
+            self.laps.pop(1 if len(self.laps) > 1 else 0)
+        self.laps.append((eid, n))
+        self.laps_changed.emit()
+
+    def remove_lap(self, i):
+        if 0 <= i < len(self.laps):
+            self.laps.pop(i)
+            self.laps_changed.emit()
+
+    def make_reference(self, i):
+        if 0 < i < len(self.laps):
+            self.laps.insert(0, self.laps.pop(i))
+            self.laps_changed.emit()
+
+    def clear_laps(self):
+        self.laps = []
+        self.laps_changed.emit()
+
+    def lap_traces(self):
+        """[(colour, eid, n, trace)] for the compared laps that have a trace."""
+        out = []
+        for i, (eid, n) in enumerate(self.laps):
+            tr = self.trace(eid, n)
+            if tr is not None:
+                out.append((LAP_COLOURS[i % len(LAP_COLOURS)], eid, n, tr))
+        return out
+
+
+# ====================================================================== sessions tab
+class SessionsTab(QtWidgets.QWidget):
+    def __init__(self, st: AnalysisState, set_lmu_dir):
+        super().__init__()
+        self.st = st
+        self.set_lmu_dir = set_lmu_dir
+        self._loading = False
+        self._todo: List[str] = []
+        self._done = 0
+        lay = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        self.dir_lbl = QtWidgets.QLabel("")
+        self.dir_lbl.setStyleSheet(f"color:{DIM};")
+        top.addWidget(self.dir_lbl, 1)
+        for text, fn in (("LMU telemetry folder...", self._pick_dir), ("Rescan", self.rescan),
+                         ("Import team-mate files...", self._import)):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            top.addWidget(b)
+        lay.addLayout(top)
+        flt = QtWidgets.QHBoxLayout()
+        flt.addWidget(QtWidgets.QLabel("Track"))
+        self.f_track = QtWidgets.QComboBox()
+        self.f_track.setMinimumWidth(220)
+        self.f_track.currentIndexChanged.connect(self._fill)
+        flt.addWidget(self.f_track)
+        flt.addWidget(QtWidgets.QLabel("Session"))
+        self.f_type = QtWidgets.QComboBox()
+        self.f_type.addItems(["All", "Practice", "Qualifying", "Race"])
+        self.f_type.currentIndexChanged.connect(self._fill)
+        flt.addWidget(self.f_type)
+        self.f_text = QtWidgets.QLineEdit()
+        self.f_text.setPlaceholderText("Car or driver contains")
+        self.f_text.textChanged.connect(self._fill)
+        flt.addWidget(self.f_text, 1)
+        self.f_laps = QtWidgets.QCheckBox("Hide sessions without a timed lap")
+        self.f_laps.setChecked(True)
+        self.f_laps.toggled.connect(self._fill)
+        flt.addWidget(self.f_laps)
+        self.progress = QtWidgets.QLabel("")
+        flt.addWidget(self.progress)
+        lay.addLayout(flt)
+
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.table = _table(["When (UTC)", "Type", "Track", "Car", "Class", "Driver", "Laps", "Best", "Source",
+                             "Keep", "Ref"])
+        self.table.itemSelectionChanged.connect(self._picked)
+        split.addWidget(self.table)
+        right = QtWidgets.QWidget()
+        rv = QtWidgets.QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        self.head = QtWidgets.QLabel("Pick a session")
+        self.head.setTextFormat(QtCore.Qt.RichText)
+        self.head.setWordWrap(True)
+        rv.addWidget(self.head)
+        row = QtWidgets.QHBoxLayout()
+        self.keep = QtWidgets.QCheckBox("Keep (copy into the tool's folder)")
+        self.keep.toggled.connect(self._keep)
+        row.addWidget(self.keep)
+        row.addStretch(1)
+        for text, fn in (("Compare best lap", self._best), ("Compare ticked laps", self._ticked),
+                         ("Clear compared laps", lambda: self.st.clear_laps())):
+            b = QtWidgets.QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        rv.addLayout(row)
+        lab = QtWidgets.QLabel("Runs (laps between pit visits). Tick Race reference to feed the race plan.")
+        lab.setStyleSheet(f"color:{DIM};")
+        rv.addWidget(lab)
+        self.runs = _table(["Run", "Laps", "Clean", "Compound", "Driver", "Best", "Average", "Trend s/lap",
+                            "Fuel/lap", "VE/lap", "Race reference"])
+        self.runs.setMaximumHeight(170)
+        self.runs.itemChanged.connect(self._ref_ticked)
+        rv.addWidget(self.runs)
+        lab = QtWidgets.QLabel("Laps: double-click to add one to the compared laps (Laps, Track map, Racing line).")
+        lab.setStyleSheet(f"color:{DIM};")
+        rv.addWidget(lab)
+        self.laps = _table(["Lap", "Run", "Time", "S1", "S2", "S3", "Type", "Fuel", "VE", "Wear max %",
+                            "Tyre C", "Track C", "Compare"])
+        self.laps.cellDoubleClicked.connect(self._lap_dbl)
+        rv.addWidget(self.laps, 1)
+        lab = QtWidgets.QLabel("Notes")
+        lab.setStyleSheet(f"color:{DIM};")
+        rv.addWidget(lab)
+        self.notes = QtWidgets.QPlainTextEdit()
+        self.notes.setMaximumHeight(60)
+        self.notes.textChanged.connect(self._notes)
+        rv.addWidget(self.notes)
+        split.addWidget(right)
+        split.setSizes([760, 900])
+        lay.addWidget(split, 1)
+        self.timer = QtCore.QTimer(self)
+        self.timer.timeout.connect(self._index_step)
+        self.rescan()
+
+    # -- library
+    def _pick_dir(self):
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, "LMU telemetry folder (UserData/Telemetry)",
+                                                       self.st.lib.lmu_dir)
+        if d:
+            self.set_lmu_dir(d)
+            self.rescan()
+
+    def _import(self):
+        paths, _ = QtWidgets.QFileDialog.getOpenFileNames(self, "Team-mate's LMU telemetry files", "",
+                                                          "LMU telemetry (*.duckdb)")
+        if paths:
+            self.st.lib.import_files(paths)
+            self.rescan()
+
+    def rescan(self):
+        lib = self.st.lib
+        ok = lmu_files.available()
+        self.dir_lbl.setText(("LMU telemetry: " + lib.lmu_dir + ("" if os.path.isdir(lib.lmu_dir) else "  (not found)"))
+                             if ok else "duckdb is not installed (pip install duckdb): only the tool's own "
+                                        "recordings can be read")
+        self._todo = lib.pending()
+        self._done = 0
+        if self._todo:
+            self.timer.start(15)
+        else:
+            self._finish()
+
+    def _index_step(self):
+        if not self._todo:
+            self.timer.stop()
+            self._finish()
+            return
+        self.st.lib.index_one(self._todo.pop(0))
+        self._done += 1
+        self.progress.setText(f"Reading sessions {self._done}/{self._done + len(self._todo)}")
+
+    def _finish(self):
+        self.progress.setText(f"{len(self.st.lib.summaries)} files" +
+                              (f", {len(self.st.lib.errors)} unreadable" if self.st.lib.errors else ""))
+        self.st.lib.rebuild()
+        self._tracks()
+        self._fill()
+        self.st.entries_changed.emit()
+
+    def _tracks(self):
+        cur = self.f_track.currentText()
+        names = sorted({e.main["track"] for e in self.st.lib.entries})
+        self.f_track.blockSignals(True)
+        self.f_track.clear()
+        self.f_track.addItems(["All tracks"] + names)
+        self.f_track.setCurrentText(cur if cur in names else "All tracks")
+        self.f_track.blockSignals(False)
+
+    def visible_entries(self):
+        tr = self.f_track.currentText()
+        ty = self.f_type.currentText()[:1]
+        txt = self.f_text.text().strip().lower()
+        out = []
+        for e in self.st.lib.entries:
+            m = e.main
+            if tr and tr != "All tracks" and m["track"] != tr:
+                continue
+            if ty != "A" and m["type"] != ty:
+                continue
+            if txt and txt not in (m.get("car", "") + " " + m.get("driver", "")).lower():
+                continue
+            if self.f_laps.isChecked() and not any(x["time"] for x in m["laps"] if not x["kind"].endswith("PART")):
+                continue
+            out.append(e)
+        return out
+
+    def _fill(self):
+        es = self.visible_entries()
+        self._entries = es
+        t = self.table
+        t.blockSignals(True)
+        t.setRowCount(len(es))
+        cur = self.st.current.id if self.st.current else None
+        for i, e in enumerate(es):
+            m = e.main
+            stt = SA.session_stats(m)
+            tag = self.st.lib.tags.get(e.id, {})
+            vals = [m.get("start", "")[:16].replace("T", " "), m["type"], m["track"], m.get("car", ""), m.get("klass", ""),
+                    m.get("driver", ""), str(stt["laps"]), fmt_lap(stt["best"]), e.sources(),
+                    "yes" if tag.get("keep") else "", str(len(tag.get("ref_runs", []))) if tag.get("ref_runs") else ""]
+            for j, v in enumerate(vals):
+                t.setItem(i, j, _item(v, colour=GREEN if (j == 10 and v) else FG))
+            if e.id == cur:
+                t.selectRow(i)
+        t.blockSignals(False)
+        _fit(t)
+
+    def _picked(self):
+        rows = {i.row() for i in self.table.selectedItems()}
+        if not rows:
+            return
+        e = self._entries[min(rows)]
+        self.st.set_current(e)
+        self.show_entry()
+
+    # -- details
+    def show_entry(self):
+        e = self.st.current
+        if e is None:
+            return
+        m = e.main
+        stt = SA.session_stats(m, self.st.s["an_slow_pct"])
+        tag = self.st.lib.tags.get(e.id, {})
+        bs = stt["best_sectors"]
+        self.head.setText(
+            f"<b>{m['track']}</b> {m.get('type_name', '')}, {m.get('start', '')[:16].replace('T', ' ')} UTC<br>"
+            f"{m.get('car', '')} ({m.get('klass', '')}), {m.get('driver', '')}, {m.get('weather', '') or ''}<br>"
+            f"Best <b>{fmt_lap(stt['best'])}</b>, average {fmt_lap(stt['avg'])} over {stt['clean']} clean laps, "
+            f"spread {fnum(stt['spread'], '{:.3f}')} s. Best sectors {' / '.join(fnum(x, '{:.3f}') for x in bs)}, "
+            f"theoretical best {fmt_lap(stt['theoretical'])}. {stt['runs']} runs, {stt['stops']} pit visits. "
+            f"<span style='color:{DIM}'>Source: {e.sources()}" + (", field recorded" if e.rec and e.rec.get('has_field') else "")
+            + "</span>")
+        self._loading = True
+        try:
+            self.keep.setEnabled(e.lmu is not None)
+            self.keep.setChecked(bool(tag.get("keep")))
+            self.notes.setPlainText(tag.get("notes", ""))
+            refs = set(tag.get("ref_runs", []))
+            eff = self.st.effect(m.get("klass"))
+            self.runs.setRowCount(len(m["runs"]))
+            for i, r in enumerate(m["runs"]):
+                rs = SA.run_stats(m, r["run"], eff, self.st.s["an_correct"], self.st.s["an_slow_pct"])
+                vals = [str(r["run"]), str(rs["laps"]), str(rs["clean"]), rs["compound"], rs["driver"],
+                        fmt_lap(rs["best"]), fmt_lap(rs["avg"]), fnum(rs["trend"], "{:+.3f}"),
+                        fnum(rs["fuel_per_lap"]), fnum(rs["ve_per_lap"])]
+                for j, v in enumerate(vals):
+                    self.runs.setItem(i, j, _item(v))
+                it = QtWidgets.QTableWidgetItem("")
+                it.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
+                it.setCheckState(QtCore.Qt.Checked if r["run"] in refs else QtCore.Qt.Unchecked)
+                it.setData(QtCore.Qt.UserRole, r["run"])
+                self.runs.setItem(i, 10, it)
+            _fit(self.runs)
+            laps = m["laps"]
+            clean = {id(x) for x in SA.clean_laps(laps, self.st.s["an_slow_pct"])}
+            best = stt["best"]
+            self.laps.setRowCount(len(laps))
+            for i, x in enumerate(laps):
+                wear = [w for w in x["wear_used"] if w is not None]
+                tc = [w[1] for w in x["tyre_lcr"] if w[1] is not None]
+                vals = [str(x["n"]), str(x["run"]), fmt_lap(x["time"])] + [fnum(s, "{:.3f}") for s in x["sectors"]] + [
+                    x["kind"] or ("" if x["valid"] else "invalid"), fnum(x["fuel_used"]), fnum(x["ve_used"]),
+                    fnum(max(wear) if wear else None), fnum(sum(tc) / len(tc) if tc else None, "{:.0f}"),
+                    fnum(x["track_t"], "{:.0f}")]
+                col = (BLUE if (best and x["time"] == best and x["valid"]) else FG if id(x) in clean
+                       else DIM)
+                for j, v in enumerate(vals):
+                    self.laps.setItem(i, j, _item(v, colour=col))
+                it = QtWidgets.QTableWidgetItem("")
+                it.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled)
+                it.setCheckState(QtCore.Qt.Checked if (e.id, x["n"]) in self.st.laps else QtCore.Qt.Unchecked)
+                self.laps.setItem(i, 12, it)
+            _fit(self.laps)
+        finally:
+            self._loading = False
+
+    def _keep(self, on):
+        if self._loading or self.st.current is None:
+            return
+        try:
+            self.st.lib.keep(self.st.current.id, on)
+        except OSError as ex:
+            QtWidgets.QMessageBox.warning(self, "Keep", f"Could not copy the file: {ex}")
+        self._fill()
+
+    def _notes(self):
+        if self._loading or self.st.current is None:
+            return
+        self.st.lib.tag(self.st.current.id)["notes"] = self.notes.toPlainText()
+        self.st.lib.save_tags()
+
+    def _ref_ticked(self, it):
+        if self._loading or self.st.current is None or it.column() != 10:
+            return
+        self.st.lib.set_reference(self.st.current.id, it.data(QtCore.Qt.UserRole),
+                                  it.checkState() == QtCore.Qt.Checked)
+        self._fill()
+        self.st.tags_changed.emit()
+
+    def _lap_dbl(self, row, _col):
+        e = self.st.current
+        if e is not None and 0 <= row < len(e.main["laps"]):
+            self.st.add_lap(e.id, e.main["laps"][row]["n"])
+            self.show_entry()
+
+    def _best(self):
+        e = self.st.current
+        if e is None:
+            return
+        clean = SA.clean_laps(e.main["laps"])
+        if clean:
+            self.st.add_lap(e.id, min(clean, key=lambda x: x["time"])["n"])
+            self.show_entry()
+
+    def _ticked(self):
+        e = self.st.current
+        if e is None:
+            return
+        for i, x in enumerate(e.main["laps"]):
+            it = self.laps.item(i, 12)
+            if it is not None and it.checkState() == QtCore.Qt.Checked:
+                self.st.add_lap(e.id, x["n"])
+        self.show_entry()
+
+
+# ====================================================================== stints tab
+class StintsTab(QtWidgets.QWidget):
+    def __init__(self, st: AnalysisState, send_reference):
+        super().__init__()
+        self.st = st
+        self.send_reference = send_reference
+        self._loading = False
+        lay = QtWidgets.QHBoxLayout(self)
+        left = QtWidgets.QVBoxLayout()
+        lab = QtWidgets.QLabel("Runs to show: this session's, plus every race reference run at this track")
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"color:{DIM};")
+        left.addWidget(lab)
+        self.list = QtWidgets.QListWidget()
+        self.list.itemChanged.connect(lambda _i: None if self._loading else self.redraw())
+        left.addWidget(self.list, 1)
+        box = QtWidgets.QGroupBox("Fuel correction")
+        form = QtWidgets.QFormLayout(box)
+        self.corr = QtWidgets.QCheckBox("Take the fuel load out of lap times")
+        self.corr.setChecked(bool(st.s["an_correct"]))
+        self.corr.toggled.connect(self._corr)
+        form.addRow(self.corr)
+        self.effect = QtWidgets.QDoubleSpinBox()
+        self.effect.setRange(0.0, 0.2)
+        self.effect.setDecimals(3)
+        self.effect.setSingleStep(0.005)
+        self.effect.setSuffix(" s per kg per lap")
+        self.effect.valueChanged.connect(self._effect)
+        form.addRow("Fuel effect", self.effect)
+        self.slow = QtWidgets.QDoubleSpinBox()
+        self.slow.setRange(0.5, 20)
+        self.slow.setSuffix(" % slower than median")
+        self.slow.setValue(float(st.s["an_slow_pct"]))
+        self.slow.valueChanged.connect(self._slow)
+        form.addRow("Leave out laps", self.slow)
+        note = QtWidgets.QLabel(f"Fuel at {SA.FUEL_DENSITY} kg/L. Deg is the corrected trend (tyres alone); "
+                                "trend is raw (tyres and fuel burn, what a stint really does).")
+        note.setWordWrap(True)
+        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
+        form.addRow(note)
+        left.addWidget(box)
+        b = QtWidgets.QPushButton("Send race reference runs to the race plan")
+        b.clicked.connect(lambda: self.send_reference(True))
+        left.addWidget(b)
+        self.ref_lbl = QtWidgets.QLabel("")
+        self.ref_lbl.setWordWrap(True)
+        left.addWidget(self.ref_lbl)
+        holder = QtWidgets.QWidget()
+        holder.setLayout(left)
+        holder.setFixedWidth(360)
+        lay.addWidget(holder)
+        right = QtWidgets.QVBoxLayout()
+        self.gl = pg.GraphicsLayoutWidget()
+        self.p_time = _plot("Lap time against lap of the run", "s")
+        self.p_wear = _plot("Tyre life used per lap, average of four", "%")
+        self.p_fuel = _plot("Fuel used per lap", "L")
+        self.p_ve = _plot("Virtual energy used per lap", "%")
+        self.gl.addItem(self.p_time, 0, 0, 1, 2)
+        self.gl.addItem(self.p_wear, 1, 0)
+        self.gl.addItem(self.p_fuel, 1, 1)
+        self.gl.addItem(self.p_ve, 2, 0)
+        self.p_temp = _plot("Tyre temperature (centre), average of four", "C")
+        self.gl.addItem(self.p_temp, 2, 1)
+        for p in (self.p_wear, self.p_fuel, self.p_ve, self.p_temp, self.p_time):
+            p.setLabel("bottom", "lap of the run")
+        right.addWidget(self.gl, 3)
+        self.table = _table(["Session", "Run", "Compound", "Driver", "Clean laps", "Best", "Average", "Spread",
+                             "Deg s/lap", "Trend s/lap", "Fuel/lap", "VE/lap", "Wear/lap FL", "FR", "RL", "RR",
+                             "Temp FL", "FR", "RL", "RR", "Press FL", "FR", "RL", "RR", "Ref"])
+        right.addWidget(self.table, 2)
+        self.comp = QtWidgets.QLabel("")
+        self.comp.setWordWrap(True)
+        right.addWidget(self.comp)
+        lay.addLayout(right, 1)
+        st.session_changed.connect(self.reload)
+        st.tags_changed.connect(self.reload)
+        st.entries_changed.connect(self.reload)
+
+    def _corr(self, on):
+        self.st.s["an_correct"] = bool(on)
+        self.redraw()
+
+    def _klass(self):
+        return self.st.current.main.get("klass") if self.st.current else "?"
+
+    def _effect(self, v):
+        if not self._loading:
+            self.st.s["an_effect"][self._klass() or "?"] = round(float(v), 4)
+            self.redraw()
+
+    def _slow(self, v):
+        self.st.s["an_slow_pct"] = float(v)
+        self.redraw()
+
+    def reload(self):
+        e = self.st.current
+        self._loading = True
+        try:
+            self.effect.setValue(self.st.effect(self._klass()))
+            self.list.clear()
+            items = []
+            if e is not None:
+                for r in e.main["runs"]:
+                    items.append((e, r["run"], True))
+                for re_, run in self.st.lib.reference_runs(e.main["track"]):
+                    if not (re_.id == e.id):
+                        items.append((re_, run, True))
+            for ent, run, on in items:
+                rs = SA.run_stats(ent.main, run)
+                if rs["laps"] == 0:
+                    continue
+                ref = run in self.st.lib.tags.get(ent.id, {}).get("ref_runs", [])
+                lab = (f"{ent.main['type']} {ent.main.get('start', '')[5:16].replace('T', ' ')} run {run}: "
+                       f"{rs['laps']} laps, {rs['compound']}" + ("  [reference]" if ref else ""))
+                it = QtWidgets.QListWidgetItem(lab)
+                it.setFlags(it.flags() | QtCore.Qt.ItemIsUserCheckable)
+                it.setCheckState(QtCore.Qt.Checked if (on and rs["clean"] >= 2) else QtCore.Qt.Unchecked)
+                it.setData(QtCore.Qt.UserRole, (ent.id, run))
+                self.list.addItem(it)
+        finally:
+            self._loading = False
+        self.redraw()
+
+    def chosen(self):
+        out = []
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.checkState() == QtCore.Qt.Checked:
+                eid, run = it.data(QtCore.Qt.UserRole)
+                e = self.st.entry(eid)
+                if e is not None:
+                    out.append((e, run))
+        return out
+
+    def redraw(self):
+        for p in (self.p_time, self.p_wear, self.p_fuel, self.p_ve, self.p_temp):
+            p.clear()
+        rows = []
+        slow = self.st.s["an_slow_pct"]
+        corr = self.st.s["an_correct"]
+        for k, (e, run) in enumerate(self.chosen()):
+            m = e.main
+            col = RUN_COLOURS[k % len(RUN_COLOURS)]
+            rs = SA.run_stats(m, run, self.st.effect(m.get("klass")), corr, slow)
+            rows.append((e, rs, col))
+            if rs["xs"]:
+                self.p_time.plot(rs["xs"], rs["ys"], pen=None, symbol="o", symbolSize=7, symbolBrush=col, symbolPen=None)
+                if rs["deg"] is not None:
+                    xs = np.array([min(rs["xs"]), max(rs["xs"])], float)
+                    self.p_time.plot(xs, rs["intercept"] + rs["deg"] * xs, pen=pg.mkPen(col, width=2))
+            laps = [x for x in m["laps"] if x["run"] == run and not x["kind"]]
+            first = rs["first_lap"]
+            xs = [x["n"] - first for x in laps]
+
+            def series(fn):
+                pts = [(xx, fn(x)) for xx, x in zip(xs, laps) if fn(x) is not None]
+                return [a for a, _b in pts], [b for _a, b in pts]
+            for plot, fn in ((self.p_wear, lambda x: _mean(x["wear_used"])),
+                             (self.p_fuel, lambda x: x["fuel_used"]), (self.p_ve, lambda x: x["ve_used"]),
+                             (self.p_temp, lambda x: _mean([w[1] for w in x["tyre_lcr"]]))):
+                a, b = series(fn)
+                if a:
+                    plot.plot(a, b, pen=pg.mkPen(col, width=2), symbol="o", symbolSize=5, symbolBrush=col)
+        self.p_time.setLabel("left", "fuel-corrected s" if corr else "s")
+        t = self.table
+        t.setRowCount(len(rows))
+        by_comp: Dict[str, list] = {}
+        for i, (e, rs, col) in enumerate(rows):
+            ref = rs["run"] in self.st.lib.tags.get(e.id, {}).get("ref_runs", [])
+            vals = [f"{e.main['type']} {e.main.get('start', '')[5:16].replace('T', ' ')}", str(rs["run"]), rs["compound"],
+                    rs["driver"], str(rs["clean"]), fmt_lap(rs["best"]), fmt_lap(rs["avg"]), fnum(rs["spread"], "{:.3f}"),
+                    fnum(rs["deg"], "{:+.3f}"), fnum(rs["trend"], "{:+.3f}"), fnum(rs["fuel_per_lap"]),
+                    fnum(rs["ve_per_lap"])] + [fnum(w, "{:.2f}") for w in rs["wear_per_lap"]] + \
+                   [fnum(w, "{:.0f}") for w in rs["tyre_t"]] + [fnum(w, "{:.1f}") for w in rs["tyre_p"]] + \
+                   ["yes" if ref else ""]
+            for j, v in enumerate(vals):
+                t.setItem(i, j, _item(v, colour=col if j == 0 else (GREEN if (j == 24 and v) else FG)))
+            if rs["deg"] is not None and rs["compound"]:
+                by_comp.setdefault(rs["compound"], []).append(rs["deg"])
+        _fit(t)
+        self.comp.setText("Degradation by compound (" + ("fuel-corrected" if corr else "raw") + "): " + (
+            ", ".join(f"<b>{c}</b> {sum(v) / len(v):+.3f} s/lap over {len(v)} run{'s' if len(v) != 1 else ''}"
+                      for c, v in by_comp.items()) if by_comp else "needs runs with three or more clean laps"))
+        self.ref_lbl.setText(self.send_reference(False) or "")
+
+
+def _mean(v):
+    v = [x for x in v if x is not None]
+    return sum(v) / len(v) if v else None
+
+
+# ====================================================================== track map (shared by Laps and Track map)
+SHOW_MODES = ([("lines", "Racing lines"), ("fastest", "Quickest lap per mini-sector")]
+              + [("ch:" + k, f"Colour by {lab[0].lower() + lab[1:]}") for k, lab in COLOUR_BY])
+
+
+def _source(entry):
+    """LMU's files and the tool's recordings use different map coordinates."""
+    return "lmu" if (entry is not None and entry.lmu is not None) else "tool"
+
+
+def _xy_at(tr, d):
+    """Map position at lap distance d, or None where the lap has no position."""
+    x = float(np.interp(d, tr["d"], tr["x"]))
+    y = float(np.interp(d, tr["d"], tr["y"]))
+    return None if (math.isnan(x) or math.isnan(y)) else (x, y)
+
+
+def _fmt_val(v, step=False, unit=""):
+    if v is None or math.isnan(v):
+        return "-"
+    if step:
+        return f"{v:.0f}"
+    if unit == "%":
+        return f"{v:.1f}"
+    a = abs(v)
+    return f"{v:.2f}" if a < 10 else (f"{v:.1f}" if a < 1000 else f"{v:.0f}")
+
+
+class MapView(pg.PlotWidget):
+    """Equal-scale map of lap paths in metres. Drag to pan, wheel to zoom, click to pick a point."""
+    clicked = QtCore.pyqtSignal(float, float)
+
+    def __init__(self):
+        super().__init__()
+        self.setAspectLocked(True)
+        self.hideAxis("left")
+        self.hideAxis("bottom")
+        self.setMenuEnabled(False)
+        self.hideButtons()
+        self.scene().sigMouseClicked.connect(self._clicked)
+
+    def _clicked(self, ev):
+        if ev.button() != QtCore.Qt.LeftButton:
+            return
+        pos = ev.scenePos()
+        if self.plotItem.sceneBoundingRect().contains(pos):
+            p = self.plotItem.vb.mapSceneToView(pos)
+            self.clicked.emit(p.x(), p.y())
+
+    def zoom_to(self, xs, ys, margin=40.0):
+        xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+        ok = ~(np.isnan(xs) | np.isnan(ys))
+        if ok.sum() < 2:
+            return
+        self.setXRange(xs[ok].min() - margin, xs[ok].max() + margin, padding=0)
+        self.setYRange(ys[ok].min() - margin, ys[ok].max() + margin, padding=0)
+
+    def centre_on(self, x, y, half=160.0):
+        self.setXRange(x - half, x + half, padding=0)
+        self.setYRange(y - half, y + half, padding=0)
+
+
+def _nearest_d(tr, x, y):
+    if "x" not in tr:
+        return None
+    dd = (tr["x"] - x) ** 2 + (tr["y"] - y) ** 2
+    if np.all(np.isnan(dd)):
+        return None
+    i = int(np.nanargmin(dd))
+    return float(tr["d"][i]) if dd[i] < 60.0 ** 2 else None
+
+
+class LapMap(QtWidgets.QWidget):
+    """The compared laps on the track map: each lap's racing line, the quickest lap per mini-sector or one
+    lap coloured by a channel, and every lap's car where the cursor is."""
+
+    def __init__(self, st: AnalysisState, settings: dict):
+        super().__init__()
+        self.st = st
+        self.s = settings
+        self.s.setdefault("an_map_show", "lines")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        row1 = QtWidgets.QHBoxLayout()
+        self.show_cb = QtWidgets.QComboBox()
+        for k, lab in SHOW_MODES:
+            self.show_cb.addItem(lab, k)
+        self.show_cb.setCurrentIndex(max(self.show_cb.findData(self.s["an_map_show"]), 0))
+        self.show_cb.currentIndexChanged.connect(self._show_changed)
+        row1.addWidget(self.show_cb)
+        self.lap_cb = QtWidgets.QComboBox()
+        self.lap_cb.setToolTip("The lap the channel colours")
+        self.lap_cb.setMinimumWidth(170)
+        self.lap_cb.currentIndexChanged.connect(self.draw)
+        row1.addWidget(self.lap_cb)
+        self.seg = QtWidgets.QSpinBox()
+        self.seg.setRange(10, 400)
+        self.seg.setValue(50)
+        self.seg.setSuffix(" m")
+        self.seg.setToolTip("Mini-sector length")
+        self.seg.valueChanged.connect(self.draw)
+        row1.addWidget(self.seg)
+        row1.addStretch(1)
+        lay.addLayout(row1)
+        row2 = QtWidgets.QHBoxLayout()
+        self.when = QtWidgets.QComboBox()
+        self.when.addItems(["Cars at the same distance", "Cars at the same time"])
+        self.when.setToolTip("Same time: where each lap was when the reference lap reached the cursor, "
+                             "so the gap shows as track distance")
+        self.when.currentIndexChanged.connect(lambda _i: self.set_cursor(self.st.cursor_d))
+        row2.addWidget(self.when)
+        self.follow = QtWidgets.QCheckBox("Follow")
+        self.follow.setToolTip("Keep the map zoomed in on the reference car")
+        self.follow.toggled.connect(lambda on: self.set_cursor(self.st.cursor_d) if on else self.whole())
+        row2.addWidget(self.follow)
+        row2.addStretch(1)
+        b = QtWidgets.QPushButton("Whole lap")
+        b.clicked.connect(self.whole)
+        row2.addWidget(b)
+        lay.addLayout(row2)
+        self.map = MapView()
+        self.map.clicked.connect(self._clicked)
+        lay.addWidget(self.map, 1)
+        self.info = QtWidgets.QLabel("")
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(QtCore.Qt.RichText)
+        self.info.setStyleSheet(f"color:{DIM};")
+        lay.addWidget(self.info)
+        self.markers = pg.ScatterPlotItem(pxMode=True)
+        self._lt, self._hidden, self._notes = [], [], []
+        st.laps_changed.connect(self.reload)
+        st.cursor.connect(self.set_cursor)
+        self.reload()
+
+    # -- drawing
+    def reload(self):
+        lt = [x for x in self.st.lap_traces() if "x" in x[3]]
+        self._hidden = []
+        if lt:
+            src = _source(self.st.entry(lt[0][1]))
+            self._hidden = [x for x in lt if _source(self.st.entry(x[1])) != src]
+            lt = [x for x in lt if _source(self.st.entry(x[1])) == src]
+        self._lt = lt
+        self.lap_cb.blockSignals(True)
+        self.lap_cb.clear()
+        for col, eid, n, _tr in lt:
+            self.lap_cb.addItem(self.st.label(eid, n, True), (eid, n))
+        self.lap_cb.blockSignals(False)
+        self.draw()
+        self.whole()
+
+    def _show_changed(self):
+        self.s["an_map_show"] = self.show_cb.currentData()
+        self.draw()
+
+    def draw(self):
+        self.map.clear()
+        mode = self.show_cb.currentData() or "lines"
+        self.lap_cb.setVisible(mode.startswith("ch:"))
+        self.seg.setVisible(mode == "fastest")
+        lt = self._lt
+        if not lt:
+            self._notes = ["Add laps from the Sessions tab (double-click a lap) to see them on the map."
+                           + (" The laps chosen have no position data." if self.st.laps else "")]
+            self.info.setText(self._notes[0])
+            return
+        ref = lt[0][3]
+        ok = ~(np.isnan(ref["x"]) | np.isnan(ref["y"]))
+        self.map.plot(ref["x"][ok], ref["y"][ok], pen=pg.mkPen((50, 58, 70), width=18))     # the track
+        notes = []
+        if mode == "fastest":
+            if len(lt) > 1:
+                edges, best = SA.fastest_by_segment([tr for *_x, tr in lt], float(self.seg.value()))
+                i0 = 0
+                for k in range(1, len(best) + 1):
+                    if k == len(best) or best[k] != best[i0]:
+                        sel = (ref["d"] >= edges[i0]) & (ref["d"] <= edges[k])
+                        c = QtGui.QColor(lt[best[i0]][0])
+                        c.setAlpha(150)
+                        self.map.plot(ref["x"][sel], ref["y"][sel], pen=pg.mkPen(c, width=14), connect="finite")
+                        i0 = k
+                wins = [int((best == j).sum()) for j in range(len(lt))]
+                notes.append("Underlay: the quickest lap in each mini-sector. " + ", ".join(
+                    f"<span style='color:{c}'>{self.st.label(eid, n, True)}</span> {w}"
+                    for (c, eid, n, _t), w in zip(lt, wins)) + " mini-sectors.")
+            else:
+                notes.append("Add a second lap to compare mini-sectors.")
+        chan = None
+        if mode.startswith("ch:"):
+            pick = self.lap_cb.currentData()
+            chan = next((x for x in lt if (x[1], x[2]) == pick), lt[0])
+            notes.append(self._colour_by(chan, mode[3:], ref))
+        for j, (col, eid, n, tr) in enumerate(lt):
+            if chan is not None and (eid, n) == (chan[1], chan[2]):
+                continue
+            self.map.plot(tr["x"], tr["y"], pen=pg.mkPen(col, width=2.2 if j == 0 else 1.6), connect="finite")
+        e0 = self.st.entry(lt[0][1])
+        for d, lab in (self.st.corners(e0, ref) if e0 else []):
+            p = _xy_at(ref, d)
+            if p:
+                t = pg.TextItem(lab, color="#ffffff", anchor=(0.5, 1.5))
+                t.setPos(*p)
+                self.map.addItem(t)
+        self.map.addItem(self.markers)
+        if self._hidden:
+            notes.append(f"{len(self._hidden)} lap(s) not drawn: LMU's files and the tool's own recordings use "
+                         "different map coordinates.")
+        self._notes = notes
+        self.set_cursor(self.st.cursor_d)
+
+    def _colour_by(self, item, key, ref):
+        col, eid, n, tr = item
+        if key == "delta":
+            vals = SA.delta_trace(tr, ref)
+            vals = np.gradient(np.nan_to_num(vals)) / max(tr["d"][1] - tr["d"][0], 1e-6) * 100.0   # s per 100 m
+            lo, hi, cmap = -0.05, 0.05, DELTA_MAP
+            note = "Delta: green gains time on the reference, red loses it (s per 100 m)."
+        elif key in tr:
+            vals = tr[key]
+            ok = ~np.isnan(vals)
+            lo, hi = (float(np.percentile(vals[ok], 2)), float(np.percentile(vals[ok], 98))) if ok.any() else (0, 1)
+            cmap = CMAP
+            note = f"{dict(COLOUR_BY).get(key, key)}: blue {lo:.1f}, amber mid, red {hi:.1f}."
+        else:
+            vals, lo, hi, cmap = np.zeros_like(tr["d"]), 0, 1, CMAP
+            note = "That channel is not recorded for this lap."
+        norm = np.clip((np.nan_to_num(vals) - lo) / max(hi - lo, 1e-9), 0, 1)
+        cols = cmap.map(norm, mode="qcolor")
+        ok = ~(np.isnan(tr["x"]) | np.isnan(tr["y"]))
+        sc = pg.ScatterPlotItem(tr["x"][ok], tr["y"][ok], size=10, pen=None,
+                                brush=[pg.mkBrush(c) for c, o in zip(cols, ok) if o])
+        self.map.addItem(sc)
+        return f"<span style='color:{col}'>{self.st.label(eid, n, True)}</span> coloured. " + note
+
+    # -- cursor
+    def set_cursor(self, d):
+        lt = self._lt
+        if not lt or d is None or not self.isVisible():
+            return
+        ref = lt[0][3]
+        same_time = self.when.currentIndex() == 1
+        t_ref = float(np.interp(d, ref["d"], ref["t"])) if same_time else float("nan")
+        pts, gaps = [], []
+        for j, (col, eid, n, tr) in enumerate(lt):
+            dj = d
+            if same_time and j > 0:
+                ok = ~np.isnan(tr["t"])
+                if ok.sum() < 2 or math.isnan(t_ref):
+                    continue
+                dj = float(np.interp(t_ref, tr["t"][ok], tr["d"][ok]))
+                gaps.append(f"<span style='color:{col}'>{self.st.label(eid, n, True)}</span> {dj - d:+.0f} m")
+            p = _xy_at(tr, dj)
+            if p:
+                pts.append((j, col, p))
+        pts.sort(key=lambda x: -x[0])                      # the reference car drawn last, on top
+        self.markers.setData([p[0] for _j, _c, p in pts], [p[1] for _j, _c, p in pts],
+                             brush=[pg.mkBrush(c) for _j, c, _p in pts],
+                             size=[16 if j == 0 else 12 for j, _c, _p in pts],
+                             pen=pg.mkPen("#ffffff", width=1.5))
+        if self.follow.isChecked():
+            p0 = next((p for j, _c, p in pts if j == 0), None)
+            if p0:
+                self.map.centre_on(*p0)
+        lines = list(self._notes)
+        if gaps:
+            lines.append("At the reference's time, track distance ahead (+) or behind (-): " + ", ".join(gaps))
+        self.info.setText("<br>".join(lines))
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self.set_cursor(self.st.cursor_d)
+
+    def _clicked(self, x, y):
+        if self._lt:
+            d = _nearest_d(self._lt[0][3], x, y)
+            if d is not None:
+                self.st.cursor.emit(d)
+
+    def whole(self):
+        if self._lt:
+            if self.follow.isChecked():
+                self.follow.blockSignals(True)
+                self.follow.setChecked(False)
+                self.follow.blockSignals(False)
+            self.map.zoom_to(self._lt[0][3]["x"], self._lt[0][3]["y"])
+
+    def zoom_section(self, a, b, margin=30.0):
+        if self._lt:
+            ref = self._lt[0][3]
+            sel = (ref["d"] >= a) & (ref["d"] <= b)
+            self.map.zoom_to(ref["x"][sel], ref["y"][sel], margin=margin)
+
+
+# ====================================================================== laps tab (overlay)
+class LapsTab(QtWidgets.QWidget):
+    """Traces of the compared laps against lap distance with a draggable bar across all of them, each lap's
+    value at the bar in a box above each trace, and the map beside them with every car where the bar is."""
+
+    def __init__(self, st: AnalysisState, settings):
+        super().__init__()
+        self.st = st
+        self.s = settings
+        self.s.setdefault("an_plots", ["speed", "pedals", "gear", "steer"])
+        lay = QtWidgets.QHBoxLayout(self)
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self.gl = pg.GraphicsLayoutWidget()
+        self.gl.installEventFilter(self)
+        split.addWidget(self.gl)
+        side = QtWidgets.QSplitter(QtCore.Qt.Vertical)
+        self.lapmap = LapMap(st, settings)
+        side.addWidget(self.lapmap)
+        lower = QtWidgets.QWidget()
+        lv = QtWidgets.QVBoxLayout(lower)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lab = QtWidgets.QLabel("Compared laps: the first is the reference for the delta; double-click a lap to "
+                               "make it the reference. Drag the white bar on the traces, click a trace or the map "
+                               "to move it, or use the arrow keys (Shift: 20 m steps).")
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"color:{DIM};")
+        lv.addWidget(lab)
+        self.list = QtWidgets.QListWidget()
+        self.list.itemDoubleClicked.connect(lambda it: self.st.make_reference(self.list.row(it)))
+        lv.addWidget(self.list, 1)
+        row = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Remove")
+        b.clicked.connect(lambda: self.st.remove_lap(self.list.currentRow()))
+        row.addWidget(b)
+        self.ch_btn = QtWidgets.QPushButton("Channels")
+        menu = QtWidgets.QMenu(self)
+        self.actions = {}
+        for pid, title, *_ in channels.PLOTS + EXTRA_PLOTS:
+            a = menu.addAction(title)
+            a.setCheckable(True)
+            a.setChecked(pid in self.s["an_plots"])
+            a.toggled.connect(self._plots)
+            self.actions[pid] = a
+        self.ch_btn.setMenu(menu)
+        row.addWidget(self.ch_btn)
+        lv.addLayout(row)
+        side.addWidget(lower)
+        side.setSizes([620, 260])
+        split.addWidget(side)
+        split.setSizes([1120, 540])
+        lay.addWidget(split)
+        self.cursors, self.plots, self._rows, self._lt = [], [], [], []
+        self.dist_txt = self.strip = None
+        self._quiet = False
+        self._L = 1.0
+        st.laps_changed.connect(self.redraw)
+        st.cursor.connect(self._cursor)
+        self.gl.scene().sigMouseClicked.connect(self._clicked)
+        self.redraw()
+
+    def _plots(self):
+        self.s["an_plots"] = [pid for pid, a in self.actions.items() if a.isChecked()]
+        self.redraw()
+
+    def _bar(self):
+        line = pg.InfiniteLine(angle=90, movable=True, pen=pg.mkPen("#ffffff", width=1.2),
+                               hoverPen=pg.mkPen(AMBER, width=3))
+        line.setPos(self.st.cursor_d)
+        line.sigPositionChanged.connect(self._dragged)
+        self.cursors.append(line)
+        return line
+
+    def redraw(self):
+        self.list.clear()
+        lt = self.st.lap_traces()
+        for i, (eid, n) in enumerate(self.st.laps):
+            it = QtWidgets.QListWidgetItem(("REF  " if i == 0 else "") + self.st.label(eid, n))
+            it.setForeground(QtGui.QColor(LAP_COLOURS[i % len(LAP_COLOURS)]))
+            if self.st.trace(eid, n) is None:
+                it.setText(it.text() + "  (no trace)")
+            self.list.addItem(it)
+        self.gl.clear()
+        self.plots, self.cursors, self._rows = [], [], []
+        self._lt = lt
+        if not lt:
+            return
+        ref = lt[0][3]
+        L = max(tr["d"][-1] for *_x, tr in lt)
+        self._L = L
+        rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "")], False, None)]
+        for pid, title, unit, chans, step, yr, _d in channels.PLOTS + EXTRA_PLOTS:
+            if pid in self.s["an_plots"] and any(k in tr for *_x, tr in lt for k, _c in chans):
+                rows.append((pid, title, unit, chans, step, yr))
+        strip = self.strip = self.gl.addPlot(row=0, col=0)
+        strip.setMaximumHeight(24)
+        strip.hideAxis("bottom")
+        strip.getAxis("left").setStyle(showValues=False)
+        strip.getAxis("left").setWidth(46)
+        strip.setMouseEnabled(x=True, y=False)
+        strip.setMenuEnabled(False)
+        strip.hideButtons()
+        strip.setYRange(0, 1, padding=0)
+        e0 = self.st.entry(lt[0][1])
+        corners = self.st.corners(e0, ref) if e0 else []
+        for d, labl in corners:
+            t = pg.TextItem(labl, color="#c9d1da", anchor=(0.5, 0.5))
+            t.setPos(d, 0.5)
+            strip.addItem(t)
+        strip.addItem(self._bar())
+        self.dist_txt = pg.TextItem("", color="#ffffff", anchor=(0, 0.5), fill=pg.mkBrush("#05070a"),
+                                    border=pg.mkPen("#7d8794"))
+        self.dist_txt.setZValue(20)
+        strip.addItem(self.dist_txt)
+        tall = {"delta": 3, "speed": 3, "pedals": 2}
+        for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
+            p = self.gl.addPlot(row=i + 1, col=0)
+            p.showGrid(x=True, y=True, alpha=0.15)
+            p.setMenuEnabled(False)
+            p.hideButtons()
+            p.setMouseEnabled(x=True, y=False)
+            p.getAxis("left").setWidth(46)
+            p.getAxis("left").enableAutoSIPrefix(False)
+            p.getAxis("bottom").enableAutoSIPrefix(False)
+            p.setXLink(strip)
+            if yr:
+                p.setYRange(*yr)
+            if i < len(rows) - 1:
+                p.getAxis("bottom").setStyle(showValues=False)
+                p.getAxis("bottom").setHeight(4)
+            else:
+                p.setLabel("bottom", "lap distance (m)")
+            self.gl.ci.layout.setRowStretchFactor(i + 1, tall.get(pid, 1) * 10)
+            for d, _l in corners:
+                p.addItem(pg.InfiniteLine(pos=d, angle=90, pen=pg.mkPen((90, 100, 115, 90), width=1)))
+            for j, (col, eid, n, tr) in enumerate(lt):
+                if pid == "delta":
+                    if j == 0:
+                        p.addLine(y=0, pen=pg.mkPen("#7d8794", style=QtCore.Qt.DashLine))
+                        continue
+                    p.plot(tr["d"], SA.delta_trace(tr, ref), pen=pg.mkPen(col, width=2), connect="finite")
+                    continue
+                for k, _c in chans:
+                    if k in tr:
+                        style = QtCore.Qt.SolidLine if len(chans) == 1 or _c == chans[0][1] else QtCore.Qt.DashLine
+                        p.plot(tr["d"], tr[k], pen=pg.mkPen(col, width=2 if j == 0 else 1.5, style=style),
+                               connect="finite")
+            p.addItem(self._bar())
+            self.plots.append(p)
+        for p in [strip] + self.plots:
+            p.getViewBox().setLimits(xMin=0, xMax=L, minXRange=40)
+            p.setXRange(0, L, padding=0)
+        self.gl.ci.layout.setRowStretchFactor(0, 0)
+        self._rows = rows
+        self._cursor(self.st.cursor_d)
+
+    # -- the cursor bar
+    def _dragged(self, line):
+        if not self._quiet:
+            self.st.cursor.emit(float(np.clip(line.value(), 0.0, self._L)))
+
+    def _clicked(self, ev):
+        if ev.button() != QtCore.Qt.LeftButton or not self.plots:
+            return
+        for p in self.plots + [self.strip]:
+            if p.sceneBoundingRect().contains(ev.scenePos()):
+                d = p.getViewBox().mapSceneToView(ev.scenePos()).x()
+                self.st.cursor.emit(float(np.clip(d, 0.0, self._L)))
+                return
+
+    def eventFilter(self, obj, ev):
+        if obj is self.gl and ev.type() == QtCore.QEvent.KeyPress and ev.key() in (QtCore.Qt.Key_Left,
+                                                                                    QtCore.Qt.Key_Right):
+            if self._lt:
+                step = 20.0 if ev.modifiers() & QtCore.Qt.ShiftModifier else 2.0
+                d = self.st.cursor_d + (step if ev.key() == QtCore.Qt.Key_Right else -step)
+                self.st.cursor.emit(float(np.clip(d, 0.0, self._L)))
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _cursor(self, d):
+        self._quiet = True
+        try:
+            for c in self.cursors:
+                c.setPos(d)
+        finally:
+            self._quiet = False
+        if not self._lt or not self.isVisible():
+            return
+        if self.dist_txt is not None:
+            self.dist_txt.setText(f"{d:.0f} m")
+            self.dist_txt.setPos(d + self._L * 0.004, 0.5)
+        for p, (pid, title, unit, chans, step, _yr) in zip(self.plots, self._rows):
+            head = f"<span style='color:{DIM}'>{title}" + (f" ({unit})" if unit else "") + "</span>"
+            vals = self._values(pid, chans, step, d, unit)
+            box = (f"&nbsp;&nbsp;<span style='background-color:#05070a;'>&nbsp;{vals}&nbsp;</span>" if vals else "")
+            p.setTitle(head + box, size="9pt", justify="left")
+
+    def _values(self, pid, chans, step, d, unit=""):
+        ref = self._lt[0][3]
+        parts = []
+        for j, (col, eid, n, tr) in enumerate(self._lt):
+            if pid == "delta":
+                if j == 0:
+                    v = "ref"
+                else:
+                    x = float(np.interp(d, tr["d"], tr["t"]) - np.interp(d, ref["d"], ref["t"]))
+                    v = "-" if math.isnan(x) else f"{x:+.3f}"
+            else:
+                vs = [_fmt_val(float(np.interp(d, tr["d"], tr[k])), step, unit) for k, _c in chans if k in tr]
+                if not vs:
+                    continue
+                v = " / ".join(vs)
+            parts.append(f"<span style='color:{col}'>{v}</span>")
+        return "&nbsp;&nbsp;&nbsp;".join(parts)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._cursor(self.st.cursor_d)
+
+
+# ====================================================================== track map tab
+class TrackMapTab(QtWidgets.QWidget):
+    """The compared laps on the map: racing lines, the quickest lap per mini-sector or a channel, every car
+    at the lap distance on the slider (or played through at the reference lap's speed), and corner figures."""
+
+    SPEEDS = [("x0.25", 0.25), ("x0.5", 0.5), ("x1", 1.0), ("x2", 2.0), ("x4", 4.0)]
+
+    def __init__(self, st: AnalysisState, settings: dict):
+        super().__init__()
+        self.st = st
+        lay = QtWidgets.QHBoxLayout(self)
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        left = QtWidgets.QWidget()
+        lv = QtWidgets.QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        self.lapmap = LapMap(st, settings)
+        lv.addWidget(self.lapmap, 1)
+        row = QtWidgets.QHBoxLayout()
+        self.play = QtWidgets.QPushButton("Play")
+        self.play.setCheckable(True)
+        self.play.toggled.connect(self._play)
+        row.addWidget(self.play)
+        self.speed = QtWidgets.QComboBox()
+        for lab, _v in self.SPEEDS:
+            self.speed.addItem(lab)
+        self.speed.setCurrentIndex(2)
+        self.speed.setToolTip("Playback speed against the reference lap")
+        row.addWidget(self.speed)
+        self.slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.slider.setRange(0, 1000)
+        self.slider.valueChanged.connect(self._slid)
+        row.addWidget(self.slider, 1)
+        self.pos_lab = QtWidgets.QLabel("0 m")
+        self.pos_lab.setFixedWidth(64)
+        row.addWidget(self.pos_lab)
+        lv.addLayout(row)
+        split.addWidget(left)
+        right = QtWidgets.QWidget()
+        rv = QtWidgets.QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        lab = QtWidgets.QLabel("Corners: minimum speed and where, braking point (brake over 10 %), throttle "
+                               "pick-up (over 20 % after the slowest point) and time through the corner. "
+                               "Click a row to zoom the map to the corner.")
+        lab.setWordWrap(True)
+        lab.setStyleSheet(f"color:{DIM};")
+        rv.addWidget(lab)
+        self.table = _table(["Corner", "Lap", "Min km/h", "at m", "Brake at m", "Throttle at m", "Time s", "vs ref s"])
+        self.table.cellClicked.connect(self._row)
+        rv.addWidget(self.table, 1)
+        split.addWidget(right)
+        split.setSizes([1080, 580])
+        lay.addWidget(split)
+        self._quiet = False
+        self._rows = []
+        self._t_play = 0.0
+        self.timer = QtCore.QTimer(self)
+        self.timer.setInterval(40)
+        self.timer.timeout.connect(self._tick)
+        st.laps_changed.connect(self.reload)
+        st.cursor.connect(self._cursor)
+        self.reload()
+
+    def reload(self):
+        lt = self.st.lap_traces()
+        L = int(max(tr["d"][-1] for *_x, tr in lt)) if lt else 1000
+        self._quiet = True
+        self.slider.setRange(0, L)
+        self._quiet = False
+        self._corner_table()
+
+    def _slid(self, v):
+        if not self._quiet:
+            self.st.cursor.emit(float(v))
+
+    def _cursor(self, d):
+        self._quiet = True
+        self.slider.setValue(int(round(d)))
+        self._quiet = False
+        self.pos_lab.setText(f"{d:.0f} m")
+
+    def _play(self, on):
+        self.play.setText("Pause" if on else "Play")
+        lt = self.st.lap_traces()
+        if on and lt:
+            ref = lt[0][3]
+            self._t_play = float(np.interp(self.st.cursor_d, ref["d"], ref["t"]))
+            if math.isnan(self._t_play):
+                self._t_play = 0.0
+            self.timer.start()
+        else:
+            self.timer.stop()
+
+    def _tick(self):
+        lt = self.st.lap_traces()
+        if not lt:
+            self.play.setChecked(False)
+            return
+        ref = lt[0][3]
+        ok = ~np.isnan(ref["t"])
+        t_end = float(ref["t"][ok][-1]) if ok.any() else 0.0
+        self._t_play += self.timer.interval() / 1000.0 * self.SPEEDS[self.speed.currentIndex()][1]
+        if self._t_play > t_end:
+            self._t_play = 0.0
+        self.st.cursor.emit(float(np.interp(self._t_play, ref["t"][ok], ref["d"][ok])))
+
+    def hideEvent(self, ev):
+        self.play.setChecked(False)
+        super().hideEvent(ev)
+
+    def _corner_table(self):
+        lt = self.st.lap_traces()
+        self._rows = []
+        if not lt:
+            self.table.setRowCount(0)
+            return
+        e0 = self.st.entry(lt[0][1])
+        L = e0.main["L"] if e0 else lt[0][3]["d"][-1]
+        cs = self.st.corners(e0, lt[0][3]) if e0 else []
+        per = [(col, eid, n, SA.corner_metrics(tr, cs, L)) for col, eid, n, tr in lt]
+        rows = []
+        for _d, lab in cs:
+            ref = next((m for m in per[0][3] if m["corner"] == lab), None)
+            for col, eid, n, ms in per:
+                m = next((m for m in ms if m["corner"] == lab), None)
+                if m is None:
+                    continue
+                dt = (m["time"] - ref["time"]) if (ref and m["time"] is not None and ref["time"] is not None) else None
+                rows.append((col, m, [lab, self.st.label(eid, n, True), fnum(m["min_speed"], "{:.0f}"),
+                                      fnum(m["min_at"], "{:.0f}"), fnum(m["brake_at"], "{:.0f}"),
+                                      fnum(m["throttle_at"], "{:.0f}"), fnum(m["time"], "{:.3f}"),
+                                      fnum(dt, "{:+.3f}") if (eid, n) != (per[0][1], per[0][2]) else "ref"]))
+        self.table.setRowCount(len(rows))
+        for i, (col, m, vals) in enumerate(rows):
+            for j, v in enumerate(vals):
+                c = col if j == 1 else FG
+                if j == 7 and v not in ("ref", "-"):
+                    c = GREEN if v.startswith("-") else RED
+                self.table.setItem(i, j, _item(v, colour=c))
+        self._rows = rows
+        _fit(self.table)
+
+    def _row(self, r, _c):
+        if r >= len(self._rows):
+            return
+        m = self._rows[r][1]
+        self.lapmap.follow.setChecked(False)
+        self.lapmap.zoom_section(m["start"], m["end"], margin=60)
+        self.st.cursor.emit(float(m["min_at"]))
+
+
+# ====================================================================== setups tab
+class SetupsTab(QtWidgets.QWidget):
+    def __init__(self, st: AnalysisState, copy_to_plan):
+        super().__init__()
+        self.st = st
+        self.copy_to_plan = copy_to_plan
+        lay = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        self.a, self.b = QtWidgets.QComboBox(), QtWidgets.QComboBox()
+        for lab, cb in (("A", self.a), ("B", self.b)):
+            top.addWidget(QtWidgets.QLabel(lab))
+            cb.setMinimumWidth(420)
+            cb.currentIndexChanged.connect(self.redraw)
+            top.addWidget(cb)
+        self.only = QtWidgets.QCheckBox("Only changes")
+        self.only.setChecked(True)
+        self.only.toggled.connect(self.redraw)
+        top.addWidget(self.only)
+        b = QtWidgets.QPushButton("Copy A into the planned setups")
+        b.clicked.connect(self._copy)
+        top.addWidget(b)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self.head = QtWidgets.QLabel("")
+        self.head.setTextFormat(QtCore.Qt.RichText)
+        self.head.setWordWrap(True)
+        lay.addWidget(self.head)
+        self.table = _table(["Parameter", "A", "B", ""])
+        lay.addWidget(self.table, 1)
+        st.entries_changed.connect(self.reload)
+        st.session_changed.connect(self.reload)
+        self.reload()
+
+    def _entries(self):
+        cur = self.st.current
+        es = [e for e in self.st.lib.entries if e.lmu and e.lmu.get("setup")]
+        if cur is not None:
+            es = [e for e in es if norm_track(e.main["track"]) == norm_track(cur.main["track"])] or es
+        return es
+
+    def reload(self):
+        es = self._entries()
+        self._es = es
+        cur = self.st.current
+        for cb in (self.a, self.b):
+            cb.blockSignals(True)
+            cb.clear()
+            for e in es:
+                stt = SA.session_stats(e.main)
+                cb.addItem(f"{e.label()}  best {fmt_lap(stt['best'])}", e.id)
+            cb.blockSignals(False)
+        ia = next((i for i, e in enumerate(es) if cur is not None and e.id == cur.id), 0)
+        self.a.setCurrentIndex(ia)
+        car = es[ia].main.get("car") if es else None
+        same = [i for i, e in enumerate(es) if i > ia and e.main.get("car") == car]
+        def shown(e):
+            return {k: v["value"] for k, v in e.lmu["setup"].items()}
+        sa_ = shown(es[ia]) if es else None
+        # the nearest earlier session of this car whose setup differs; else the nearest of this car
+        ib = next((i for i in same if shown(es[i]) != sa_), same[0] if same else min(ia + 1, len(es) - 1))
+        self.b.setCurrentIndex(max(ib, 0))
+        self.redraw()
+
+    def redraw(self):
+        es = getattr(self, "_es", [])
+        if not es:
+            self.table.setRowCount(0)
+            self.head.setText("No sessions with a setup yet: LMU stores the setup in each telemetry file.")
+            return
+        ea = self.st.entry(self.a.currentData())
+        eb = self.st.entry(self.b.currentData())
+        if ea is None or eb is None:
+            return
+        sa_, sb = ea.lmu["setup"], eb.lmu["setup"]
+        heads = []
+        for lab, e in (("A", ea), ("B", eb)):
+            stt = SA.session_stats(e.main)
+            trends = [SA.run_stats(e.main, r["run"])["trend"] for r in e.main["runs"]]
+            trends = [t for t in trends if t is not None]
+            heads.append(f"<b>{lab}</b>: best {fmt_lap(stt['best'])}, average {fmt_lap(stt['avg'])} "
+                         f"({stt['clean']} clean laps)" + (f", trend {sum(trends) / len(trends):+.3f} s/lap" if trends else ""))
+        keys = sorted(set(sa_) | set(sb), key=_setup_order)
+        rows = []
+        for k in keys:
+            va, vb = sa_.get(k, {}).get("value", ""), sb.get(k, {}).get("value", "")
+            if va in ("N/A", "") and vb in ("N/A", ""):
+                continue
+            diff = va != vb
+            if self.only.isChecked() and not diff:
+                continue
+            rows.append((lmu_files.setup_label(k, sa_.get(k) or sb.get(k)), va, vb, diff))
+        n_chg = sum(1 for r in rows if r[3])
+        self.head.setText("   |   ".join(heads) + f"   |   {n_chg} changes"
+                          + ("   (the setups are the same: untick Only changes to see every value)"
+                             if n_chg == 0 and self.only.isChecked() else ""))
+        self.table.setRowCount(len(rows))
+        for i, (lab, va, vb, diff) in enumerate(rows):
+            col = AMBER if diff else FG
+            for j, v in enumerate((lab, va, vb, "CHG" if diff else "")):
+                self.table.setItem(i, j, _item(v, colour=col if j else FG))
+        _fit(self.table)
+
+    def _copy(self):
+        e = self.st.entry(self.a.currentData())
+        if e is not None and e.lmu:
+            msg = self.copy_to_plan(e)
+            if msg:
+                self.head.setText(msg)
+
+
+def _setup_order(k):
+    m = k.split("-W_")
+    if len(m) == 2:
+        return (1, m[1], m[0])
+    return (0, "", k)
+
+
+# ====================================================================== race summary tab
+class RaceSummaryTab(QtWidgets.QWidget):
+    def __init__(self, st: AnalysisState):
+        super().__init__()
+        self.st = st
+        lay = QtWidgets.QVBoxLayout(self)
+        top = QtWidgets.QHBoxLayout()
+        top.addWidget(QtWidgets.QLabel("Race"))
+        self.race = QtWidgets.QComboBox()
+        self.race.setMinimumWidth(520)
+        self.race.currentIndexChanged.connect(self.redraw)
+        top.addWidget(self.race)
+        top.addStretch(1)
+        lay.addLayout(top)
+        self.head = QtWidgets.QLabel("")
+        self.head.setWordWrap(True)
+        self.head.setTextFormat(QtCore.Qt.RichText)
+        lay.addWidget(self.head)
+        lay.addWidget(QtWidgets.QLabel("Stints"))
+        self.stints = _table(["Stint", "Laps", "Start", "End", "Place at start", "Place at end", "Gained", "Driver",
+                              "Average lap"])
+        lay.addWidget(self.stints, 1)
+        lay.addWidget(QtWidgets.QLabel("Stops"))
+        self.stops = _table(["Stop", "Lap", "Pit lane s", "Place a lap later", "Cars around a lap later (gap s)"])
+        lay.addWidget(self.stops, 1)
+        st.entries_changed.connect(self.reload)
+        st.session_changed.connect(self.reload)
+        self.reload()
+
+    def reload(self):
+        es = [e for e in self.st.lib.entries if e.main["type"] == "R"
+              and any(x["time"] for x in e.main["laps"])]
+        self._es = es
+        cur = self.st.current
+        self.race.blockSignals(True)
+        self.race.clear()
+        for e in es:
+            self.race.addItem(e.label() + f"  [{e.sources()}]", e.id)
+        if cur is not None:
+            i = self.race.findData(cur.id)
+            if i >= 0:
+                self.race.setCurrentIndex(i)
+        self.race.blockSignals(False)
+        self.redraw()
+
+    def redraw(self):
+        e = self.st.entry(self.race.currentData()) if self.race.count() else None
+        self.stints.setRowCount(0)
+        self.stops.setRowCount(0)
+        if e is None:
+            self.head.setText("No races in the library yet.")
+            return
+        m = e.main
+        clean = SA.clean_laps(m["laps"])
+        lap_t = sum(x["time"] for x in clean) / len(clean) if clean else None
+        if e.rec and e.rec.get("has_field"):
+            meta, drivers, field, cross = recorder.field_rows(e.rec["path"])
+            car_id = int(float(meta.get("car_id", -1)))
+            rs = SA.race_summary(meta, drivers, field, cross, car_id)
+            nm = rs["names"].get(car_id, {})
+            self.head.setText(f"<b>#{nm.get('number', '?')} {nm.get('team', '')}</b> ({rs.get('klass', '')}): "
+                              f"{len(rs['stops'])} stops, from the tool's field recording. Gaps are in seconds at "
+                              f"the average clean lap ({fmt_lap(lap_t)}).")
+            own = e.rec["laps"]
+            self.stints.setRowCount(len(rs["stints"]))
+            for i, s in enumerate(rs["stints"]):
+                laps = [x for x in own if s["start_et"] <= x["t1"] <= s["end_et"] + 1]
+                drv = laps[0]["driver"] if laps else ""
+                ok = [x["time"] for x in laps if x["valid"]]
+                vals = [str(s["stint"]), str(s["laps"]), _hms(s["start_et"]), _hms(s["end_et"]), f"P{s['place_start']}",
+                        f"P{s['place_end']}", f"{s['gained']:+d}", drv, fmt_lap(sum(ok) / len(ok) if ok else None)]
+                for j, v in enumerate(vals):
+                    self.stints.setItem(i, j, _item(v, colour=(GREEN if s["gained"] > 0 else RED if s["gained"] < 0 else FG)
+                                                    if j == 6 else FG))
+            self.stops.setRowCount(len(rs["stops"]))
+            for i, s in enumerate(rs["stops"]):
+                around = ", ".join(f"#{a['car']} {a['gap_laps'] * lap_t:+.1f}" if lap_t else f"#{a['car']} {a['gap_laps']:+.3f} laps"
+                                   for a in s.get("around", []))
+                vals = [str(i + 1), str(s["lap"]), f"{s['lane_s']:.1f}",
+                        f"P{s['place_after']}" if s.get("place_after") else "-", around]
+                for j, v in enumerate(vals):
+                    self.stops.setItem(i, j, _item(v))
+        else:
+            self.head.setText("Only LMU's file for this race (no tool recording of the field), so stints and "
+                              "stops are your own car's: places and gaps need the tool running during the race.")
+            self.stints.setRowCount(len(m["runs"]))
+            for i, r in enumerate(m["runs"]):
+                laps = [x for x in m["laps"] if x["run"] == r["run"]]
+                ok = [x["time"] for x in laps if x["valid"]]
+                vals = [str(i + 1), str(len(laps)), _hms(laps[0]["t0"]), _hms(laps[-1]["t1"]), "-", "-", "-",
+                        laps[0]["driver"], fmt_lap(sum(ok) / len(ok) if ok else None)]
+                for j, v in enumerate(vals):
+                    self.stints.setItem(i, j, _item(v))
+            ins = [x for x in m["laps"] if "IN" in x["kind"]]
+            self.stops.setRowCount(len(ins))
+            for i, x in enumerate(ins):
+                for j, v in enumerate([str(i + 1), str(x["n"]), "-", "-", ""]):
+                    self.stops.setItem(i, j, _item(v))
+        _fit(self.stints)
+        _fit(self.stops)
+
+
+def _hms(t):
+    t = max(0, int(t or 0))
+    return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}"
+
+
+# ====================================================================== the workspace
+class AnalysisWorkspace(QtWidgets.QTabWidget):
+    def __init__(self, root, library: Library, settings: dict, set_lmu_dir, send_reference, copy_setup):
+        super().__init__()
+        self.st = AnalysisState(root, library, settings)
+        self.sessions = SessionsTab(self.st, set_lmu_dir)
+        self.stints = StintsTab(self.st, send_reference)
+        self.laps = LapsTab(self.st, settings)
+        self.map = TrackMapTab(self.st, settings)
+        self.setups = SetupsTab(self.st, copy_setup)
+        self.race = RaceSummaryTab(self.st)
+        for w, name in ((self.sessions, "Sessions"), (self.stints, "Stints"), (self.laps, "Laps"),
+                        (self.map, "Track map"), (self.setups, "Setups"),
+                        (self.race, "Race summary")):
+            self.addTab(w, name)

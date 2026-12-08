@@ -1,4 +1,7 @@
-"""LMU PitWall: live telemetry, pit window circle of death and stint planner for Le Mans Ultimate.
+"""LMU PitWall: live pit wall, race planner and session analysis for Le Mans Ultimate.
+
+Three workspaces: Live (telemetry and pit wall), Plan (race setup, stint plan, car setup) and
+Analysis (past sessions from LMU's own telemetry files and the tool's recordings).
 
 Run on the PC running the game (engineer slot or driving), on a second monitor:
 
@@ -9,7 +12,6 @@ Run on the PC running the game (engineer slot or driving), on a second monitor:
     python app.py --shots DIR         headless: run the simulation and save screenshots
 """
 import argparse
-import csv
 import json
 import math
 import os
@@ -22,8 +24,14 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 import analysis
 import channels
+import lmu_files
+import planner as P
+import session_analysis as SA
 import sources
+from analysis_ui import AnalysisWorkspace
 from excel_link import ExcelLink
+from library import Library, norm_track
+from recorder import SessionRecorder
 from planner_ui import CarSetupTab, PlannerHub, RaceSetupTab, StintPlanTab
 from ring import Ring
 from track import TrackModel
@@ -33,7 +41,6 @@ SETTINGS = os.path.join(HERE, "settings.json")
 PROFILES = os.path.join(HERE, "tracks.json")
 TRACKDIR = os.path.join(HERE, "tracks")
 REFDIR = os.path.join(HERE, "refs")
-LOGDIR = os.path.join(HERE, "logs")
 
 PHASES = {0: "Before session", 1: "Recon laps", 2: "Grid walk", 3: "Formation", 4: "Countdown",
           5: "Green", 6: "Full course yellow", 7: "Stopped", 8: "Session over", 9: "Paused"}
@@ -46,7 +53,7 @@ DEFAULTS = {"mode": "observed", "lane_loss": 25.0, "service": 35.0, "assume_due"
             "default_stint": 0, "t_ref": 0.0, "window": 12.0, "other_classes": False, "log": True,
             "plots": channels.DEFAULT_PLOTS, "ref_mode": analysis.REF_DRIVER, "team": "",
             "ring_all": False, "last_call_s": 5.0, "marker_s": 30.0, "use_fuel": True,
-            "excel_live": True, "excel_book": ""}
+            "excel_live": True, "excel_book": "", "lmu_dir": lmu_files.DEFAULT_DIR}
 
 
 def fmt_time(t):
@@ -74,13 +81,20 @@ def load_json(path):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, source, settings, log_enabled=True, headless=False):
+    def __init__(self, source, settings, log_enabled=True, headless=False, root=HERE):
         super().__init__()
         self.source = source
         self.s = dict(DEFAULTS, **settings)
         self.s["log"] = bool(self.s["log"] and log_enabled)
         self.headless = headless
         self.hub = PlannerHub(HERE, headless=headless)
+        self.lib = Library(root, self.s.get("lmu_dir"))
+        self.rec = SessionRecorder(self.lib.dirs["recorded"])
+        self.rec.enabled = bool(self.s["log"])
+        self._t0 = time.time()
+        self._ws_decided = False
+        self._live_seen = 0.0
+        self._setups_key = None
         self.tracker = analysis.StintTracker()
         self.tracker.use_fuel = bool(self.s["use_fuel"])
         self.laps = analysis.LapRecorder()
@@ -93,7 +107,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.me = None
         self.own = None
         self.tick = 0
-        self.csv = self.csv_file = None
         self.class_order = []
         self.car_choice = None            # None = automatic
         self.track = None
@@ -108,6 +121,9 @@ class MainWindow(QtWidgets.QMainWindow):
             QTabWidget::pane {{ border: 1px solid #222a33; }}
             QTabBar::tab {{ background: {PANEL}; padding: 8px 18px; border: 1px solid #222a33; }}
             QTabBar::tab:selected {{ background: #232b36; }}
+            QTabWidget#ws > QTabBar::tab {{ font-size: 14px; font-weight: bold; padding: 9px 30px;
+                                            min-width: 90px; }}
+            QTabWidget#ws > QTabBar::tab:selected {{ background: #1d3a52; color: #ffffff; }}
             QTableWidget, QListWidget {{ background: {PANEL}; gridline-color: #222a33; }}
             QHeaderView::section {{ background: #1f2630; padding: 4px; border: 0; }}
             QGroupBox {{ border: 1px solid #222a33; margin-top: 12px; padding-top: 8px; }}
@@ -140,22 +156,41 @@ class MainWindow(QtWidgets.QMainWindow):
         self.team_edit.setPlaceholderText("e.g. DKR Engineering")
         self.team_edit.textChanged.connect(lambda t: self._set("team", t.strip()))
         top.addWidget(self.team_edit)
+        self.live_flag = QtWidgets.QPushButton("")
+        self.live_flag.setStyleSheet("background:#5a1d1f; color:#ffd7d7; font-weight:bold; padding:5px 12px;")
+        self.live_flag.setToolTip("A live session is running: click to go to the Live workspace")
+        self.live_flag.clicked.connect(lambda: self.ws.setCurrentWidget(self.live_ws))
+        self.live_flag.hide()
+        top.addWidget(self.live_flag)
 
-        tabs = QtWidgets.QTabWidget()
-        tabs.addTab(self._build_telemetry(), "Telemetry")
-        tabs.addTab(self._build_pit(), "Pit wall")
+        # three workspaces: Live, Plan and Analysis, each with its own tabs
+        self.live_ws = QtWidgets.QTabWidget()
+        self.live_ws.addTab(self._build_telemetry(), "Telemetry")
+        self.live_ws.addTab(self._build_pit(), "Pit wall")
+        self.plan_ws = QtWidgets.QTabWidget()
         self.race_tab = RaceSetupTab(self.hub, self._build_excel_box())
         self.plan_tab = StintPlanTab(self.hub)
         self.setup_tab = CarSetupTab(self.hub)
-        tabs.addTab(self.race_tab, "Race setup")
-        tabs.addTab(self.plan_tab, "Stint plan")
-        tabs.addTab(self.setup_tab, "Car setup")
-        self.tabs = tabs
+        self.plan_ws.addTab(self.race_tab, "Race setup")
+        self.plan_ws.addTab(self.plan_tab, "Stint plan")
+        self.plan_ws.addTab(self.setup_tab, "Car setup")
+        self.an_ws = AnalysisWorkspace(root, self.lib, self.s, self._set_lmu_dir, self._send_reference,
+                                       self._copy_setup)
+        self.ws = QtWidgets.QTabWidget()
+        self.ws.setObjectName("ws")
+        self.ws.addTab(self.live_ws, "LIVE")
+        self.ws.addTab(self.plan_ws, "PLAN")
+        self.ws.addTab(self.an_ws, "ANALYSIS")
+        self.ws.currentChanged.connect(lambda _i: self._live_flag())
+        st = self.an_ws.st
+        st.tags_changed.connect(lambda: self._send_reference(True, auto=True))
+        st.entries_changed.connect(self._session_setups)
+        self.hub.changed.connect(self._session_setups)
         box = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(box)
         lay.setContentsMargins(6, 6, 6, 6)
         lay.addLayout(top)
-        lay.addWidget(tabs, 1)
+        lay.addWidget(self.ws, 1)
         self.setCentralWidget(box)
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.step)
@@ -540,9 +575,17 @@ class MainWindow(QtWidgets.QMainWindow):
     def step(self):
         snap = self.source.poll()
         self.tick += 1
+        if not self._ws_decided:
+            # start in Live when a session is running, else in Analysis; never switch by ourselves later
+            if snap is not None or time.time() - self._t0 > 2.0:
+                self._ws_decided = True
+                self.ws.setCurrentWidget(self.live_ws if snap is not None else self.an_ws)
         if snap is None:
             self.status.setText(f"{self.source.name}: {self.source.status}")
+            if self.tick % 30 == 0:
+                self._live_flag()
             return
+        self._live_seen = time.time()
         self.snap = snap
         if snap.session.track != self.track:
             self._track_changed(snap)
@@ -562,11 +605,13 @@ class MainWindow(QtWidgets.QMainWindow):
             own = snap.telem(me.id) or sources.own_from_scoring(me, snap.session.et)
             self.health.update(own.et, own.ch, me.speed > 8 and not me.in_lane)
             self.laps.update(snap.session.et, me, own)
-            for ev in self.line.update(time.time(), me, own):
+            events = self.line.update(time.time(), me, own)
+            for ev in events:
                 self._add_event(ev)
             self.hub.on_snapshot(snap, me, own, self.laps, self.tracker, self._t_ref(me), self.line)
-            if self.s["log"] and own.source == "telemetry" and self.tick % 3 == 0:
-                self._log(snap, me, own)
+            self.rec.update(snap, me, own, events)
+        else:
+            self.rec.update(snap)
         self.own = own
         if self.tick % 3 == 0:
             self._update_status(snap, me, own)
@@ -579,7 +624,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_combo(snap)
             self.excel.flush()
             self._refresh_events()
-            cur = self.tabs.currentWidget()
+            self._live_flag()
+            cur = self.plan_ws.currentWidget() if self.ws.currentWidget() is self.plan_ws else None
             if cur is self.plan_tab:
                 self.plan_tab.refresh()        # "now" row, suggestion and actuals follow the car
             elif cur is self.race_tab:
@@ -912,29 +958,103 @@ class MainWindow(QtWidgets.QMainWindow):
                     it.setToolTip(f"{c.driver}, {c.team}")
                 self.pit_table.setItem(i, j, it)
 
-    # ------------------------------------------------------------------ logging
-    LOG_KEYS = list(channels.CHANNELS)
+    # ------------------------------------------------------------------ workspaces and the library
+    def _live_flag(self):
+        live = self.snap is not None and time.time() - self._live_seen < 5.0
+        away = self.ws.currentWidget() is not self.live_ws
+        if live and away:
+            self.live_flag.setText(f"LIVE SESSION: {self.snap.session.track}")
+            self.live_flag.show()
+        else:
+            self.live_flag.hide()
 
-    def _log(self, snap, me, own):
-        if self.csv is None:
-            os.makedirs(LOGDIR, exist_ok=True)
-            name = f"{snap.session.track or 'session'}_{time.strftime('%Y%m%d_%H%M%S')}.csv".replace(" ", "_")
-            self.csv_file = open(os.path.join(LOGDIR, name), "w", newline="")
-            self.csv = csv.writer(self.csv_file)
-            self.csv.writerow(["et", "car", "driver", "lap", "lap_dist"] + self.LOG_KEYS)
-            self._flush = time.time()
-        row = [f"{own.et:.3f}", me.number, me.driver, own.lap_number, f"{self.laps.dist:.1f}"]
-        row += ["" if own.ch.get(k) is None else f"{own.ch[k]:.4g}" for k in self.LOG_KEYS]
-        self.csv.writerow(row)
-        if time.time() - self._flush > 5:
-            self.csv_file.flush()
-            self._flush = time.time()
+    def _set_lmu_dir(self, d):
+        self.s["lmu_dir"] = d
+        self.lib.lmu_dir = d
+
+    def _reference_runs(self, track):
+        st = self.an_ws.st
+        out = []
+        for e, run in self.lib.reference_runs(track):
+            rs = SA.run_stats(e.main, run, st.effect(e.main.get("klass")), False, st.s["an_slow_pct"])
+            if rs["laps"]:
+                out.append((e.main, rs))
+        return out
+
+    def _send_reference(self, push, auto=False):
+        """Race reference runs at the plan's track into Race setup. Returns a line saying what was (or would be) sent."""
+        plan = self.hub.plan
+        cur = self.an_ws.st.current
+        track = plan.track or (cur.main["track"] if cur else "")
+        if not track:
+            return "Tag runs as race reference in Sessions; they fill Race setup for a plan at that track."
+        runs = self._reference_runs(track)
+        if not runs:
+            return f"No race reference runs at {track} yet: tick Race reference on a run in Sessions."
+        figs = SA.reference_figures(runs)
+        if auto and not plan.track:
+            push = False
+        if push:
+            changed = False
+            for key in ("fuel_per_lap", "ve_per_lap", "start_lap_s"):
+                v = figs[key]
+                if v:
+                    changed |= plan.offer(key, round(v, 3), P.SRC_REFERENCE)
+            for comp, d in figs["deg"].items():
+                changed |= plan.offer_deg(comp, d, P.SRC_REFERENCE)
+            if changed:
+                self.hub.edited()
+        parts = [f"{figs['source']} at {track}:"]
+        if figs["fuel_per_lap"]:
+            parts.append(f"fuel {figs['fuel_per_lap']:.2f} L/lap")
+        if figs["ve_per_lap"]:
+            parts.append(f"VE {figs['ve_per_lap']:.2f} %/lap")
+        if figs["start_lap_s"]:
+            parts.append(f"start lap {P.fmt_lap(figs['start_lap_s'])}")
+        for comp, d in figs["deg"].items():
+            parts.append(f"{comp} trend {d:+.3f} s/lap")
+        verb = "sent to the race plan" if push else ("go to the race plan" if plan.track else
+                                                     "go to the race plan once it has a track")
+        return " ".join(parts) + f" ({verb}; values you typed are kept)."
+
+    def _session_setups(self):
+        """Setups LMU recorded at the plan's track, offered read-only in Plan > Car setup."""
+        track = self.hub.plan.track
+        key = (norm_track(track), len(self.lib.entries))
+        if key == self._setups_key:
+            return
+        self._setups_key = key
+        out = {}
+        if track:
+            import planner_xlsx as X
+            layout = X.setup_layout(self.hub.template)
+            for e in self.lib.entries:
+                if e.lmu and e.lmu.get("setup") and norm_track(e.main["track"]) == norm_track(track):
+                    m = e.main
+                    lab = f"Session: {m.get('start', '')[:16].replace('T', ' ')} {m['type']} {m.get('car', '')[:24]}"
+                    out[lab] = lmu_files.setup_to_sheet(m["setup"], layout, m["laps"])
+                    if len(out) >= 30:
+                        break
+        self.hub.session_setups = out
+        self.setup_tab.refresh()
+
+    def _copy_setup(self, entry):
+        import planner_xlsx as X
+        m = entry.main
+        cells = lmu_files.setup_to_sheet(m["setup"], X.setup_layout(self.hub.template), m["laps"])
+        name = f"{m.get('start', '')[:10]} {m['type']} {m.get('car', '')[:20]}".strip()
+        self.hub.setups[name] = cells
+        self.hub.save_setups()
+        self.hub.edited()
+        warn = "" if norm_track(self.hub.plan.track) == norm_track(m["track"]) else \
+            f" Note: the open race plan is at {self.hub.plan.track or 'no track yet'}, not {m['track']}."
+        return f"Copied as '{name}' into Plan > Car setup.{warn}"
 
     def closeEvent(self, e):
         try:
             self.hub._autosave()
-            if self.csv_file:
-                self.csv_file.close()
+            self.rec.close()
+            self.lib.close()
             if not self.headless:
                 if self.trackm.name and self.trackm.coverage() > 0.6:
                     self.trackm.save()
@@ -953,32 +1073,38 @@ def main():
     ap.add_argument("--engineer", action="store_true", help="simulation: no car is the player's")
     ap.add_argument("--dead", action="store_true", help="simulation: remote telemetry channels zeroed")
     ap.add_argument("--timescale", type=float, default=4.0, help="simulation speed multiple")
-    ap.add_argument("--no-log", action="store_true")
+    ap.add_argument("--no-log", action="store_true", help="do not record sessions")
+    ap.add_argument("--sessions", help="folder holding sessions/ (library and recordings); default: next to app.py")
     ap.add_argument("--shots", help="headless: run the simulation, save screenshots into this folder and exit")
+    ap.add_argument("--shot-seconds", type=float, default=450.0, help="headless: simulated seconds before the shots")
     args = ap.parse_args()
     if args.shots:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
     app = QtWidgets.QApplication(sys.argv)
     mock = args.mock or args.shots
-    src = sources.MockSource(timescale=args.timescale, engineer=args.engineer, dead_remote=args.dead) if mock \
-        else sources.LmuSource()
+    src = sources.MockSource(timescale=args.timescale, engineer=args.engineer, dead_remote=args.dead) if mock         else sources.LmuSource()
     settings = {} if args.shots else load_json(SETTINGS)
     if mock and args.engineer:
         settings["team"] = sources.MockSource.TEAM
-    win = MainWindow(src, settings, log_enabled=not (args.no_log or args.shots), headless=bool(args.shots))
+    root = args.sessions or HERE
+    log = not args.no_log and (not args.shots or bool(args.sessions))
+    win = MainWindow(src, settings, log_enabled=log, headless=bool(args.shots), root=root)
     win.show()
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
         win.timer.stop()
         src.advance(900)
-        for _ in range(9000):                       # about 450 s of race at 20 Hz
+        for _ in range(int(args.shot_seconds * 20)):         # 20 Hz of simulated race
             src.advance(0.05)
             win.step()
         win.trackm.detect_corners()
         win._draw_corners()
-        for i, name in enumerate(["telemetry", "pit", "race_setup", "stint_plan", "car_setup"]):
-            win.tabs.setCurrentIndex(i)
+        shots = [(win.live_ws, 0, "telemetry"), (win.live_ws, 1, "pit"), (win.plan_ws, 0, "race_setup"),
+                 (win.plan_ws, 1, "stint_plan"), (win.plan_ws, 2, "car_setup")]
+        for ws, i, name in shots:
+            win.ws.setCurrentWidget(ws)
+            ws.setCurrentIndex(i)
             for _ in range(10):
                 src.advance(0.05)
                 win.step()

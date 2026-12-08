@@ -3,3 +3,4 @@ pyqtgraph
 numpy
 pywin32      # Excel live-write (Stint planner tab)
 openpyxl
+duckdb       # reads LMU's own telemetry files (Analysis workspace)

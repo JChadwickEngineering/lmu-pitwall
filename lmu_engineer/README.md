@@ -1,7 +1,16 @@
 # LMU PitWall
 
-Engineer-side pit wall for Le Mans Ultimate. Runs on the engineer's PC next to LMU (second monitor),
-reading LMU's native `LMU_Data` shared memory. No plugin and no relay from the driver's PC.
+Engineer-side pit wall and analysis tool for Le Mans Ultimate. Runs on the engineer's PC next to LMU (second
+monitor), reading LMU's native `LMU_Data` shared memory. No plugin and no relay from the driver's PC.
+
+Three workspaces, picked from the top bar:
+- **LIVE**: Telemetry and Pit wall, while a session runs.
+- **PLAN**: Race setup, Stint plan and Car setup, before and during a race.
+- **ANALYSIS**: past sessions from LMU's own telemetry files plus the tool's recordings.
+
+The tool opens on LIVE when LMU is in a session, otherwise on ANALYSIS, and never switches by itself after
+that. Recording carries on in the background whichever workspace is shown; the top bar flags a live session
+(click it to go to LIVE).
 
 ## Setup
 1. `pip install -r requirements.txt` (Python 3.10+, Windows)
@@ -13,6 +22,10 @@ Simulation, no game needed:
 - `python app.py --mock --engineer`: no player car, team car found by name.
 - `python app.py --mock --engineer --dead`: remote telemetry zeroed, to see the reduced view.
 - `--shots DIR`: headless, runs the simulation and saves a screenshot of each tab.
+- `--shot-seconds N`: simulated seconds before the shots (default 450).
+- `--sessions DIR`: use `DIR/sessions` for the library and recordings instead of the folder next to
+  `app.py` (keeps test runs out of the real library).
+- `--no-log`: do not record.
 
 ## Car selection
 The top bar picks the car in this order:
@@ -42,6 +55,52 @@ The top bar picks the car in this order:
   - `f`: from the rival's fuel level.
   - `*`: from the field or your planned stint.
 - Stop loss is either manual, or Auto: measured from every stop in the session and saved per track in `tracks.json`.
+
+## Analysis workspace
+LMU writes one `.duckdb` file per session into `Le Mans Ultimate/UserData/Telemetry` with every own-car
+channel and the car setup. The tool reads that folder in place (set it with the folder button on the
+Sessions tab) and only records what LMU leaves out: the field (positions, gaps, stops) and, as engineer,
+the team car. An LMU file and a tool recording of the same session are matched by track and start time
+and shown as one session.
+
+- **Sessions**: every session with filters (track, car, type), its runs and laps.
+  - Tick *Race reference* on a run to use it for race planning (below).
+  - *Keep* copies the LMU file into `sessions/kept/`, so it survives LMU clearing its folder.
+  - *Import* adds a team-mate's `.duckdb` files into `sessions/imported/`.
+  - Double-click a lap to add it to the comparison (up to 6 laps; the first is the delta reference).
+- **Stints**: per run lap time with a trend line, tyre wear, fuel, VE and tyre temperatures.
+  - Fuel correction (toggle) takes away the lap time the fuel weight costs, at a fixed s per kg per lap
+    (default 0.03 for GT3, 0.035 for prototypes; fuel taken as 0.75 kg/L).
+  - The compound line shows degradation per compound over the race reference runs.
+- **Laps**: distance traces of the compared laps with the delta to the reference and corner numbers, and the
+  track map beside them.
+  - A white bar runs across every trace: drag it, click a trace or the map to move it, or use the arrow
+    keys (Shift for 20 m steps).
+  - The box above each trace shows each lap's value at the bar, in the lap's colour.
+  - The map shows every lap's car where the bar is.
+  - Channels menu as on the Telemetry tab, plus distance from the track centre.
+- **Track map**: the compared laps on the map, with the same map controls as on Laps:
+  - *Racing lines*: each lap's line in its colour; zoom in (wheel, or click a corner row) to see the
+    differences.
+  - *Quickest lap per mini-sector*: an underlay coloured by whichever lap was quickest there (50 m default).
+  - *Colour by* a channel or the delta: one lap coloured, the others as lines.
+  - The cars sit at the same lap distance, or at the same time as the reference car, so the gap shows as
+    track distance (listed under the map). *Follow* keeps the map zoomed on the reference car.
+  - The slider below picks the lap distance; *Play* runs through the lap at the reference lap's speed
+    (x0.25 to x4).
+  - Corner table: minimum speed and where, braking point, throttle pick-up and time through each corner.
+    Click a row to zoom the map to the corner.
+- Laps from LMU's files are drawn on one map origin, so laps from different sessions line up. The tool's own
+  recordings use the game's world coordinates and are not drawn on the same map as LMU laps.
+- **Setups**: two session setups side by side, only the changes by default, with each session's best and
+  average lap. *Copy A into the planned setups* makes it a typed setup on the Car setup tab.
+- **Race summary**: stints, stops and places from a race. Places and gaps after stops need the tool to have
+  recorded the field; with only LMU's file the stints are your own car's.
+
+Race reference runs
+- Runs ticked as race reference at the race plan's track feed Race setup: expected fuel and VE use, the
+  start lap time and the lap time trend per compound. The source shows as *reference runs*, ranked under
+  values you typed or imported, so it never overwrites them.
 
 ## Track files (`tracks/<track>.json`)
 - Each file is learned from the field and saved on close or with Save track file. It holds:
@@ -83,8 +142,12 @@ Stint plan
 
 Car setup
 - The Setup sheet of the workbook, read from the template: named setups per track and car in `setups/`,
-  any of them as Current or Compared, differences marked CHG. The game does not share setup values,
-  so they are typed in.
+  any of them as Current or Compared, differences marked CHG.
+- Setups from LMU's telemetry files at the track are listed as `Session: ...`, filled in with readings
+  (pressures, temperatures, brake discs) from that session's clean laps. They are read-only: Duplicate one
+  to plan from it.
+- The tyre table's *Trend s/lap* is how much slower each lap of a stint gets. Planned stints without
+  measured laps use it.
 
 Excel
 - Export fills a copy of `templates/LMU_Stint_Planner_Template.xlsx` next to the race file, so the workbook
@@ -100,9 +163,15 @@ Excel
 - `check_layout.py`: builds a C++ probe against the SDK header with MSVC and checks every ctypes size and offset (280 checks, all matching).
 - `test_pit.py`: checks the pit prediction against the simulated race.
 - `test_planner.py`: checks the planner arithmetic, the suggestion, stop measurements and the workbook export and import.
+- `test_analysis.py`: checks reading an LMU telemetry file (built synthetically), run statistics, race
+  reference figures, the tool's recording round trip and the race summary.
 
 ## Files written
-- `logs/`: CSV of all channels per session.
+- `sessions/recorded/`: the tool's recording of each session (SQLite: field at 1 Hz, line crossings, own
+  laps, and the team car's channels at 10 Hz when you are not the driver).
+- `sessions/kept/`, `sessions/imported/`, `sessions/index/` (one summary per session) and
+  `sessions/cache/` (copies of LMU files; the game's own files are never opened).
+- `sessions/tags.json`: Keep, notes and race reference runs.
 - `settings.json` and `tracks.json`: written on close.
 - `tracks/`, `refs/` and `captures/`.
 - `races/` (race files and exported workbooks) and `setups/`.
