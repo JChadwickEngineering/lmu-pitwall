@@ -1,4 +1,4 @@
-"""LMU PitWall: live telemetry, pit window circle of death and stint planner link for Le Mans Ultimate.
+"""LMU PitWall: live telemetry, pit window circle of death and stint planner for Le Mans Ultimate.
 
 Run on the PC running the game (engineer slot or driving), on a second monitor:
 
@@ -24,6 +24,7 @@ import analysis
 import channels
 import sources
 from excel_link import ExcelLink
+from planner_ui import CarSetupTab, PlannerHub, RaceSetupTab, StintPlanTab
 from ring import Ring
 from track import TrackModel
 
@@ -73,12 +74,13 @@ def load_json(path):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, source, settings, log_enabled=True):
+    def __init__(self, source, settings, log_enabled=True, headless=False):
         super().__init__()
         self.source = source
         self.s = dict(DEFAULTS, **settings)
         self.s["log"] = bool(self.s["log"] and log_enabled)
-        self.headless = False
+        self.headless = headless
+        self.hub = PlannerHub(HERE, headless=headless)
         self.tracker = analysis.StintTracker()
         self.tracker.use_fuel = bool(self.s["use_fuel"])
         self.laps = analysis.LapRecorder()
@@ -142,7 +144,12 @@ class MainWindow(QtWidgets.QMainWindow):
         tabs = QtWidgets.QTabWidget()
         tabs.addTab(self._build_telemetry(), "Telemetry")
         tabs.addTab(self._build_pit(), "Pit wall")
-        tabs.addTab(self._build_planner(), "Stint planner")
+        self.race_tab = RaceSetupTab(self.hub, self._build_excel_box())
+        self.plan_tab = StintPlanTab(self.hub)
+        self.setup_tab = CarSetupTab(self.hub)
+        tabs.addTab(self.race_tab, "Race setup")
+        tabs.addTab(self.plan_tab, "Stint plan")
+        tabs.addTab(self.setup_tab, "Car setup")
         self.tabs = tabs
         box = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(box)
@@ -387,7 +394,7 @@ class MainWindow(QtWidgets.QMainWindow):
         box = QtWidgets.QGroupBox("Prediction and display")
         form = QtWidgets.QFormLayout(box)
         form.addRow("Reference lap (0 = auto)", self._spin("t_ref", 0, 600, 0.5, 1, " s"))
-        form.addRow("Planned stint (0 = unknown)", self._spin("default_stint", 0, 80, 1, 0, " laps"))
+        form.addRow("Rivals' stint if unseen (0 = auto)", self._spin("default_stint", 0, 80, 1, 0, " laps"))
         form.addRow("Traffic window", self._spin("window", 3, 40, 1, 0, " s"))
         form.addRow("Last call before pit entry", self._spin("last_call_s", 0, 30, 0.5, 1, " s"))
         form.addRow("Markers either side of rejoin", self._spin("marker_s", 0, 90, 5, 0, " s"))
@@ -425,21 +432,21 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(holder, 2)
         return w
 
-    # ------------------------------------------------------------------ planner tab
-    def _build_planner(self):
-        w = QtWidgets.QWidget()
-        lay = QtWidgets.QVBoxLayout(w)
+    # ------------------------------------------------------------------ Excel live write (backup)
+    def _build_excel_box(self):
+        """Live write into an open planner workbook, kept as a backup while the merged planner proves itself."""
+        box = QtWidgets.QGroupBox("Excel backup: live write into an open planner")
+        lay = QtWidgets.QVBoxLayout(box)
         info = QtWidgets.QLabel(
-            "Writes each lap of the engineered car into the open stint planner: Laptimes B (stint), E (lap time), "
-            "G (fuel remaining), H (VE remaining), P (IN/OUT note), and the driver into Stints C for that stint. "
-            "In and out laps get fuel and VE but no lap time. Only empty rows are written.")
+            "Writes each lap into the open workbook: Laptimes B (stint), E (lap time), G (fuel), H (VE), "
+            "P (IN/OUT note) and the driver into Stints C. Only empty rows are written.")
         info.setWordWrap(True)
-        info.setStyleSheet(f"color:{DIM};")
+        info.setStyleSheet(f"color:{DIM}; font-size:11px;")
         lay.addWidget(info)
         row = QtWidgets.QHBoxLayout()
         self.book_combo = QtWidgets.QComboBox()
-        self.book_combo.setMinimumWidth(520)
-        self.book_combo.setPlaceholderText("Open the stint planner in Excel, then Refresh")
+        self.book_combo.setMinimumWidth(240)
+        self.book_combo.setPlaceholderText("Open the planner in Excel, then Refresh")
         row.addWidget(self.book_combo, 1)
         b = QtWidgets.QPushButton("Refresh")
         b.clicked.connect(self._books)
@@ -450,53 +457,30 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addLayout(row)
         lay.addWidget(self._check("excel_live", "Write laps live while connected"))
         self.xl_status = QtWidgets.QLabel("Not connected")
-        self.xl_status.setStyleSheet("font-size:14px; padding:4px 0;")
+        self.xl_status.setWordWrap(True)
         lay.addWidget(self.xl_status)
         self.events = []
-        self.ev_table = QtWidgets.QTableWidget(0, len(self.EV_COLS))
-        self.ev_table.setHorizontalHeaderLabels(self.EV_COLS)
-        self.ev_table.verticalHeader().hide()
-        self.ev_table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        self.ev_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        lay.addWidget(self.ev_table, 1)
-        lab = QtWidgets.QLabel("Excel messages")
-        lab.setStyleSheet(f"color:{DIM};")
-        lay.addWidget(lab)
         self.xl_log = QtWidgets.QListWidget()
-        self.xl_log.setMaximumHeight(110)
+        self.xl_log.setMaximumHeight(90)
         lay.addWidget(self.xl_log)
-        return w
-
-    EV_COLS = ["Lap", "Stint", "Type", "Lap time", "Fuel (L)", "VE (%)", "Driver", "Excel"]
+        return box
 
     def _add_event(self, ev):
         live = self.excel.connected and self.s["excel_live"]
-        ev.status = "queued" if live else "not written"
+        ev.status = "queued" if live else ("not written" if not self.excel.connected else "live write off")
         if live:
             self.excel.push(ev)
         self.events.append(ev)
-        t = self.ev_table
-        t.insertRow(0)                     # newest on top
-        vals = [str(ev.lap), str(ev.stint), ev.kind or "lap", fmt_time(ev.time) if ev.time else "-",
-                fnum(ev.fuel), fnum(ev.ve), ev.driver, ev.status]
-        col = "#f5a524" if ev.kind else FG
-        for j, v in enumerate(vals):
-            it = QtWidgets.QTableWidgetItem(v)
-            it.setForeground(QtGui.QColor(col))
-            t.setItem(0, j, it)
+        self.hub.on_lap_event(ev)
 
     def _refresh_events(self):
         n = len(self.events)
-        for i, ev in enumerate(self.events):
-            it = self.ev_table.item(n - 1 - i, len(self.EV_COLS) - 1)
-            if it is not None and it.text() != ev.status:
-                it.setText(ev.status)
-                it.setForeground(QtGui.QColor("#30a46c" if ev.row else ("#e5484d" if ev.status != "queued" else "#f5a524")))
         written = sum(1 for e in self.events if e.row)
         head = f"Connected to {self.excel.name}" if self.excel.connected else "Not connected"
-        self.xl_status.setText(f"{head}   |   {n} laps logged, {written} written"
+        self.xl_status.setText(f"{head}   |   {n} laps seen, {written} written"
                                + (f", {len(self.excel.queue)} queued" if self.excel.queue else "")
                                + (f"   |   {self.excel.error}" if self.excel.error else ""))
+        self.hub.sync_excel_status()
 
     def _books(self):
         cur = self.book_combo.currentText() or self.s.get("excel_book", "")
@@ -580,6 +564,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.laps.update(snap.session.et, me, own)
             for ev in self.line.update(time.time(), me, own):
                 self._add_event(ev)
+            self.hub.on_snapshot(snap, me, own, self.laps, self.tracker, self._t_ref(me), self.line)
             if self.s["log"] and own.source == "telemetry" and self.tick % 3 == 0:
                 self._log(snap, me, own)
         self.own = own
@@ -594,6 +579,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_combo(snap)
             self.excel.flush()
             self._refresh_events()
+            cur = self.tabs.currentWidget()
+            if cur is self.plan_tab:
+                self.plan_tab.refresh()        # "now" row, suggestion and actuals follow the car
+            elif cur is self.race_tab:
+                self.race_tab.refresh()
             while self.excel.log:
                 self.xl_log.addItem(self.excel.log.popleft())
                 self.xl_log.scrollToBottom()
@@ -851,6 +841,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if pe is None and me.pit_lap_dist > 0:
             pe = None
         last_call = (pe - self.s["last_call_s"] / t_ref * L) % L if pe is not None else None
+        bp = self.hub.box_plan(me)              # (box lap, laps to go) from the stint plan
+        if bp is not None and bp[1] > 0:
+            last_call = None                    # Last Call only on the planned in lap
         team = self._team_ids(snap) | {me.id}
         self.ring.set_state(L=L, me=me, rj=rj, t_ref=t_ref, cars=snap.cars, colour=self.colour, team_ids=team,
                             all_classes=self.s["ring_all"], window=self.s["window"], marker_s=self.s["marker_s"],
@@ -864,8 +857,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 f"{P_left:.1f} s of the {P:.1f} s stop still to come ({spent:.1f} s lost so far)")
         else:
             to_call = ((last_call - me.lap_dist) % L) / L * t_ref if last_call is not None else None
+            if bp is None:
+                lead = "box this lap and rejoin"
+            elif bp[1] <= 0:
+                lead = f"<span style='color:#f5a524'><b>BOX THIS LAP</b></span> (plan lap {bp[0]}), rejoin"
+            else:
+                lead = f"plan: box lap {bp[0]}, in {bp[1]} lap{'s' if bp[1] != 1 else ''}. Boxing now would rejoin"
             self.headline.setText(
-                f"<b>#{me.number} {me.driver}</b>: box this lap and rejoin <b>P{rj.place_class_after}</b> in class "
+                f"<b>#{me.number} {me.driver}</b>: {lead} <b>P{rj.place_class_after}</b> in class "
                 f"({'no change' if d == 0 else f'{d:+d}'}), P{rj.place_overall_after} overall. "
                 f"Stop loss {P:.1f} s, ref lap {fmt_time(t_ref)}"
                 + (f", last call in {to_call:.0f} s" if to_call is not None else ""))
@@ -933,6 +932,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, e):
         try:
+            self.hub._autosave()
             if self.csv_file:
                 self.csv_file.close()
             if not self.headless:
@@ -966,8 +966,7 @@ def main():
     settings = {} if args.shots else load_json(SETTINGS)
     if mock and args.engineer:
         settings["team"] = sources.MockSource.TEAM
-    win = MainWindow(src, settings, log_enabled=not (args.no_log or args.shots))
-    win.headless = bool(args.shots)
+    win = MainWindow(src, settings, log_enabled=not (args.no_log or args.shots), headless=bool(args.shots))
     win.show()
     if args.shots:
         os.makedirs(args.shots, exist_ok=True)
@@ -978,7 +977,7 @@ def main():
             win.step()
         win.trackm.detect_corners()
         win._draw_corners()
-        for i, name in enumerate(["telemetry", "pit", "planner"]):
+        for i, name in enumerate(["telemetry", "pit", "race_setup", "stint_plan", "car_setup"]):
             win.tabs.setCurrentIndex(i)
             for _ in range(10):
                 src.advance(0.05)

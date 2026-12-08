@@ -50,26 +50,62 @@ The top bar picks the car in this order:
   - auto-detected corners.
 - To use official corner numbers, edit `turns` (a list of `{"label": "T1", "dist": 412}`) and set `turns_checked: true`. Labels already in the file are kept.
 
-## Stint planner tab (Excel live-write)
-- Open the stint planner in Excel, pick it in the tab and connect.
-- On each line crossing it writes to Laptimes:
-  - B: stint;
-  - E: lap time;
-  - G: fuel left;
-  - H: VE left.
-- In and out laps get fuel and VE, a blank lap time and an IN/OUT note in P. The in-lap fuel and VE are taken at pit entry.
-- The driver for each stint goes into Stints!C.
-- Writes queue and retry while Excel is busy, for example while you are editing a cell.
+## Stint planner (Race setup, Stint plan, Car setup tabs)
+The tool is the planner. Each race is one file, `races/<date>_<track>_<length>.json`, saved on every change.
+New race starts from the last race at the same track and car. A different circuit, a practice session after
+a race, or a race that restarts from lap 0 opens a new race file automatically.
+
+Race setup
+- Race and car, drivers, pit stop times, expected fuel and VE use, tyre allocation, forecast blocks and conditions.
+- Values fill themselves where they can and show where they came from:
+  - game: race duration, tank capacity;
+  - measured: pit lane loss (the field's stops less the time stood in the box);
+  - measured: refuel rate, tyre change and driver change time (your own stops, when the other parts of
+    that stop are known);
+  - practice: expected fuel and VE use and the start lap time.
+- A value you type is never overwritten. The `auto` button hands it back to the tool.
+
+Stint plan
+- One row per stint: driver, tyre, corners changed, laps, fuel ratio and VE taken are yours to set. Fuel,
+  limit (fuel or VE, whichever runs out first), save target, burn, average lap, stop time, start, end,
+  time left, weather and flags are worked out.
+- In and out laps are full laps: they count in stint time and fuel. The workbook template leaves them out
+  of stint time, so its planned race time reads about two laps per stop short.
+- The suggestion recomputes every lap from measured lap time and burn: laps per stint, adding or dropping
+  stops, and the smallest VE fill for the final stint (with a margin). It never changes drivers, tyres or
+  your VE choices. Accept all, or select rows and accept those.
+- Finished stints lock to what happened: laps, driver, corners changed and compound (from tyre life jumping
+  back up at the stop), VE and fuel at pit exit, stop loss. Unlock to correct them.
+- The lap log fills from every line crossing in a race session. Laps more than the set % slower than the
+  stint median are left out of the average lap automatically; tick or untick Counted to decide yourself.
+  Edit, delete or add laps by hand (after a disconnect, for example).
+- The Pit wall follows the plan: the headline names the planned box lap and Last Call shows on that lap.
+
+Car setup
+- The Setup sheet of the workbook, read from the template: named setups per track and car in `setups/`,
+  any of them as Current or Compared, differences marked CHG. The game does not share setup values,
+  so they are typed in.
+
+Excel
+- Export fills a copy of `templates/LMU_Stint_Planner_Template.xlsx` next to the race file, so the workbook
+  works on its own as a fallback. It runs on the button, after every stop and at the flag. The workbook
+  holds 10 stints, 260 laps and 4 drivers; anything beyond that is reported and left out.
+- Import reads a filled planner into a new race file.
+- The live write into an open workbook (Race setup tab, Excel backup) still works alongside, as a backup.
+  It writes Laptimes B, E, G, H and P and the driver into Stints C, only into empty rows, and retries while
+  Excel is busy.
 
 ## Other tools
 - `capture.py --minutes 10 [--car "text"]`: records which shared memory fields are live, constant or always zero, plus update rates, into `captures/<time>/`. Run it in the first online session.
 - `check_layout.py`: builds a C++ probe against the SDK header with MSVC and checks every ctypes size and offset (280 checks, all matching).
 - `test_pit.py`: checks the pit prediction against the simulated race.
+- `test_planner.py`: checks the planner arithmetic, the suggestion, stop measurements and the workbook export and import.
 
 ## Files written
 - `logs/`: CSV of all channels per session.
 - `settings.json` and `tracks.json`: written on close.
 - `tracks/`, `refs/` and `captures/`.
+- `races/` (race files and exported workbooks) and `setups/`.
 
 ## Checked live (offline Sebring, game version 14200)
 - Vehicle names look like `Team #N:Series`. The car number and team are parsed from them.

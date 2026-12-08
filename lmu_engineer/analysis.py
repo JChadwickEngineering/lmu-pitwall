@@ -40,6 +40,8 @@ class CarHist:
     frac_at_line: Optional[float] = None
     burns: deque = field(default_factory=lambda: deque(maxlen=6))   # fuel fraction used per lap
     lane_this_lap: bool = False
+    stationary: float = 0.0         # time stood still in the pit lane during the current stop
+    last_et: float = 0.0
 
     def ref_lap(self):
         return _clean_median(list(self.lap_times))
@@ -57,6 +59,7 @@ class StintTracker:
     def __init__(self):
         self.hist: Dict[int, CarHist] = {}
         self.losses: Dict[str, List[float]] = {}
+        self.lane_losses: Dict[str, List[float]] = {}   # stop loss less time stood in the box
         self.default_stint: Dict[str, int] = {}   # laps, from the planner, per class or "*"
         self.prior_loss: Dict[str, float] = {}    # cached per-track loss from earlier sessions
         self.use_fuel = True
@@ -64,6 +67,7 @@ class StintTracker:
     def reset(self):
         self.hist.clear()
         self.losses.clear()
+        self.lane_losses.clear()
 
     def update(self, snap: Snapshot):
         L = snap.session.track_len
@@ -90,8 +94,12 @@ class StintTracker:
                     h.frac_at_line = c.fuel_frac
                 h.lane_this_lap = lane
                 h.last_laps = c.laps
+            if lane and h.in_lane and c.speed < 0.5 and h.last_et > 0:
+                h.stationary += max(0.0, et - h.last_et)
+            h.last_et = et
             if lane and not h.in_lane:
                 h.entry_et, h.entry_dist = et, c.lap_dist
+                h.stationary = 0.0
                 if h.stint_known:
                     n_laps = max(1, c.laps - h.stint_start)
                     if h.stint_start == 0 and h.first_len is None:
@@ -106,6 +114,8 @@ class StintTracker:
                     loss = (et - h.entry_et) - frac * ref
                     if 5.0 < loss < 180.0:
                         self.losses.setdefault(c.klass, []).append(loss)
+                        if h.stationary > 1.0 and loss - h.stationary > 3.0:
+                            self.lane_losses.setdefault(c.klass, []).append(loss - h.stationary)
                 h.stint_start, h.stint_known = c.laps, True
                 h.frac_at_line = None          # refuelled: start burn tracking afresh
             h.in_lane = lane
@@ -117,6 +127,11 @@ class StintTracker:
             return median(v), len(v)
         p = self.prior_loss.get(klass)
         return (p, 0) if p else (None, 0)
+
+    def lane_loss(self, klass):
+        """Pit lane loss without the service: median over the field's stops seen this session."""
+        v = self.lane_losses.get(klass) or [x for vs in self.lane_losses.values() for x in vs]
+        return median(v) if v else None
 
     def typical_stint(self, car: Car):
         """Expected length of the car's current stint in laps, and where the number came from.

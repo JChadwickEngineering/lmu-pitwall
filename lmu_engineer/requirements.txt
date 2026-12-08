@@ -2,3 +2,4 @@ PyQt5
 pyqtgraph
 numpy
 pywin32      # Excel live-write (Stint planner tab)
+openpyxl
