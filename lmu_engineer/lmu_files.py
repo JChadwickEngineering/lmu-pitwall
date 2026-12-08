@@ -28,7 +28,7 @@ except ImportError:                 # analysis of LMU files needs it; the live t
 
 WHEELS = ("FL", "FR", "RL", "RR")
 DEFAULT_DIR = r"D:\Steam\steamapps\common\Le Mans Ultimate\UserData\Telemetry"
-SUMMARY_VERSION = 4
+SUMMARY_VERSION = 5
 GRID_STEP = 2.0                     # metres between points of a lap trace
 
 TYPE_NAMES = {"P": "Practice", "Q": "Qualifying", "R": "Race", "W": "Warm-up"}
@@ -292,6 +292,18 @@ class LmuFile:
             runs[-1]["laps"].append(x["n"])
         dists = [x["dist_end"] for x in laps if x["valid"] and x["dist_end"]]
         L = float(np.median(dists)) if dists else (float(np.max(ldist[1])) if len(ldist[1]) else 0.0)
+        # sector lines: lap distance where Current Sector changes inside a valid lap, median over laps
+        cs_ts, cs_v = self.event("Current Sector")
+        by_val: Dict[int, list] = {}
+        if len(cs_ts) and len(ldist[0]):
+            for x in laps:
+                if not x["valid"]:
+                    continue
+                for t, v in zip(cs_ts, cs_v):
+                    if x["t0"] + 1 < t < x["t1"] - 1:
+                        by_val.setdefault(int(v), []).append(float(np.interp(t, ldist[0], ldist[1])))
+        sector_d = sorted(round(float(np.median(v)), 1) for v in by_val.values()
+                          if v and 50 < np.median(v) < L - 50)
         lat, lon = self.channel("GPS Latitude"), self.channel("GPS Longitude")
         origin = None
         if len(lat[1]):
@@ -308,7 +320,7 @@ class LmuFile:
             "start": name.get("start") or meta.get("RecordingTime", ""),
             "car": meta.get("CarName", ""), "klass": meta.get("CarClass", ""), "driver": meta.get("DriverName", ""),
             "weather": meta.get("WeatherConditions", ""), "session_time": meta.get("SessionTime", ""),
-            "t_first": t_first, "t_last": t_last, "L": round(L, 1), "origin": origin,
+            "t_first": t_first, "t_last": t_last, "L": round(L, 1), "origin": origin, "sector_d": sector_d,
             "laps": laps, "runs": runs, "setup": setup, "has_trace": True, "has_field": False,
         }
 

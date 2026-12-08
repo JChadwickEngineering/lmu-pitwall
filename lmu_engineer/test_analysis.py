@@ -95,6 +95,10 @@ def make_lmu_file(path):
     event("Lap Time", [(e, d) for e, d in zip(ends, DURS)])
     event("Last Sector1", [(e, d * 0.3) for e, d in zip(ends, DURS)])
     event("Last Sector2", [(e, d * 0.65) for e, d in zip(ends, DURS)])     # cumulative, as the game writes it
+    # the game's sector counter: 1 from the line, 2 from the first sector line, 0 from the second
+    event("Current Sector", sorted([(st, 1) for st in starts]
+                                   + [(st + d * 0.3, 2) for st, d in zip(starts, DURS)]
+                                   + [(st + d * 0.65, 0) for st, d in zip(starts, DURS)]))
     event("In Pits", [(T_ZERO, 1), (T_ZERO + PIT_OUT_1 - 0.5, 0), (pit_in, 1), (pit_out, 0)])
     event("TyresCompound", [(T_ZERO, 0)])
     # the gearbox passes through neutral mid-lap while moving
@@ -121,6 +125,7 @@ def check_summary(s):
     assert laps[3]["ve_used"] is None, "a car without virtual energy reports none"
     assert all(abs(w - 0.5) < 0.03 for w in laps[3]["wear_used"]), laps[3]["wear_used"]
     assert abs(s["L"] - L) < 15, s["L"]
+    assert len(s["sector_d"]) == 2 and all(abs(a - b) < 15 for a, b in zip(s["sector_d"], (0.3 * L, 0.65 * L))),         s["sector_d"]
     assert s["klass"] == "GT3" and s["track"] == TRACK and s["type"] == "P"
     assert s["setup"]["VM_REAR_WING"]["value"] == "P3"
     print("LMU file summary ok")

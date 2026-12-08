@@ -1,0 +1,72 @@
+{
+  "_note": "Turn labels and sector lines per LMU layout, in metres from the start/finish line along the lap. Layouts match by name (layout or track) and length within 150 m. Each turn is [distance, label, name]. Distances are apexes measured from LMU telemetry; edit freely.",
+  "circuits": [
+    {
+      "names": ["Autodromo Nazionale Monza"], "L": 5762, "sectors": [1992.9, 3799.1],
+      "turns": [
+        [945, "T1", "Rettifilo"], [980, "T2", "Rettifilo"], [1520, "T3", "Curva Grande"],
+        [2150, "T4", "Roggia"], [2195, "T5", "Roggia"], [2515, "T6", "Lesmo 1"], [2885, "T7", "Lesmo 2"],
+        [3960, "T8", "Ascari"], [4050, "T9", "Ascari"], [4160, "T10", "Ascari"], [5226, "T11", "Parabolica"]
+      ]
+    },
+    {
+      "names": ["Algarve International Circuit"], "L": 4617, "sectors": [977.4, 2585.3],
+      "turns": [
+        [394, "T1", ""], [560, "T2", ""], [723, "T3", ""], [914, "T4", ""], [1452, "T5", ""],
+        [1713, "T6", ""], [1945, "T7", ""], [2079, "T8", ""], [2408, "T9", ""], [2616, "T10", ""],
+        [2780, "T11", ""], [2950, "T12", ""], [3196, "T13", ""], [3388, "T14", ""], [3870, "T15", "Galp"]
+      ]
+    },
+    {
+      "names": ["Bahrain International Circuit"], "L": 5367, "sectors": [1714.5, 3976.9],
+      "turns": [
+        [740, "T1", ""], [836, "T2", ""], [1022, "T3", ""], [1548, "T4", ""], [1708, "T5", ""],
+        [1896, "T6", ""], [2073, "T7", ""], [2270, "T8", ""], [2372, "T9", ""], [2736, "T10", ""],
+        [3516, "T11", ""], [3870, "T12", ""], [4160, "T13", ""], [4910, "T14", ""], [4990, "T15", ""]
+      ]
+    },
+    {
+      "names": ["Bahrain Paddock Circuit"], "L": 3793, "sectors": [1233.7, 2399.8],
+      "turns": [
+        [734, "T1", ""], [848, "T2", ""], [998, "T3", ""], [1164, "T4", ""], [1837, "T5", ""],
+        [2038, "T6", ""], [2260, "T7", ""], [2527, "T8", ""], [3242, "T9", ""], [3346, "T10", ""], [3426, "T11", ""]
+      ]
+    },
+    {
+      "names": ["Circuit de la Sarthe"], "L": 13611, "sectors": [1896.4, 7725.1],
+      "turns": [
+        [620, "Dunlop", "Dunlop curve"], [878, "Dunlop chic", "Dunlop chicane"], [1540, "Esses", "Esses de la Foret"],
+        [1900, "Tertre Rouge", "Tertre Rouge"], [4130, "Chicane 1", "Mulsanne chicane 1"],
+        [6100, "Chicane 2", "Mulsanne chicane 2"], [7740, "Mulsanne", "Mulsanne corner"], [9620, "Kink", "Mulsanne kink"],
+        [9836, "Indianapolis", "Indianapolis"], [10160, "Arnage", "Arnage"], [11480, "Porsche", "Porsche curves"],
+        [11966, "Corvette", "Corvette"], [12424, "Maison Blanche", "Maison Blanche"], [13300, "Ford", "Ford chicanes"]
+      ]
+    },
+    {
+      "names": ["Circuit de Spa-Francorchamps", "Circuit de Spa-Francorchamps Endurance"], "L": 6968,
+      "sectors": [2164.7, 4929.8],
+      "turns": [
+        [272, "La Source", "La Source"], [1033, "Eau Rouge", "Eau Rouge"], [1197, "Raidillon", "Raidillon"],
+        [2310, "Les Combes", "Les Combes"], [2380, "Les Combes 2", "Les Combes"], [2546, "Malmedy", "Malmedy"],
+        [2933, "Bruxelles", "Bruxelles"], [3052, "No Name", "No Name"], [3808, "Pouhon", "Pouhon"],
+        [4402, "Fagnes", "Fagnes"], [4544, "Fagnes 2", "Fagnes"], [4818, "Stavelot", "Stavelot"],
+        [5100, "Paul Frere", "Courbe Paul Frere"], [5944, "Blanchimont", "Blanchimont"],
+        [6600, "Bus Stop", "Bus Stop"], [6684, "Bus Stop 2", "Bus Stop"]
+      ]
+    },
+    {
+      "names": ["Fuji Speedway"], "L": 4516, "sectors": [1866.5, 2996.3],
+      "turns": [
+        [712, "T1", "TGR corner"], [900, "T2", ""], [1317, "T3", "Coca-Cola"], [1675, "T4", "100R"],
+        [2011, "T5", "Hairpin"], [2447, "T6", "300R"], [2837, "T7", "Dunlop"], [2928, "T8", "Dunlop"],
+        [3144, "T9", ""], [3270, "T10", ""], [3374, "T11", ""], [3676, "T12", ""], [3778, "T13", "Panasonic"]
+      ]
+    },
+    {
+      "names": ["Sebring School Circuit"], "L": 3066, "sectors": [1029.6, 1572.1],
+      "turns": [
+        [469, "T1", ""], [837, "T2", ""], [1010, "T3", ""], [1272, "T4", ""], [1505, "T5", ""], [2615, "T6", ""]
+      ]
+    }
+  ]
+}

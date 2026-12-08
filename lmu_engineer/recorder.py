@@ -211,14 +211,14 @@ def summarise(path) -> dict:
         runs[-1]["laps"].append(x["n"])
     st = os.stat(path)
     return {
-        "version": 4, "source": "tool", "path": path, "file": os.path.basename(path), "size": st.st_size,
+        "version": 5, "source": "tool", "path": path, "file": os.path.basename(path), "size": st.st_size,
         "mtime": int(st.st_mtime), "track": meta.get("track", ""), "layout": "", "type": meta.get("type", "?"),
         "type_name": {"P": "Practice", "Q": "Qualifying", "R": "Race", "W": "Warm-up"}.get(meta.get("type"), "?"),
         "start": meta.get("start_utc", ""), "car": meta.get("car", ""), "klass": meta.get("klass", ""),
         "driver": ", ".join(sorted({x["driver"] for x in laps if x["driver"]})), "weather": "",
         "session_time": "", "t_first": float(meta.get("start_et", 0) or 0), "t_last": float(last_et or 0),
         "start_wall": float(meta.get("start_wall", 0) or 0), "L": float(meta.get("track_len", 0) or 0),
-        "origin": None, "laps": laps, "runs": runs, "setup": {}, "has_trace": n_own > 0, "has_field": n_field > 0,
+        "origin": None, "sector_d": [], "laps": laps, "runs": runs, "setup": {}, "has_trace": n_own > 0, "has_field": n_field > 0,
     }
 
 

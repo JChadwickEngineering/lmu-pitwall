@@ -63,20 +63,23 @@ Sessions tab) and only records what LMU leaves out: the field (positions, gaps, 
 the team car. An LMU file and a tool recording of the same session are matched by track and start time
 and shown as one session.
 
-- **Sessions**: every session with filters (track, car, type), its runs and laps.
+- **Sessions**: every session with filters (track, car, type) and its runs.
   - Tick *Race reference* on a run to use it for race planning (below).
   - *Keep* copies the LMU file into `sessions/kept/`, so it survives LMU clearing its folder.
   - *Import* adds a team-mate's `.duckdb` files into `sessions/imported/`.
-  - Laps table: Lap #, sectors 1 to 3, lap time, delta to the fastest lap and Selected. Tick Selected to
-    compare a lap (up to 6); the box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue,
-    3 green. Sectors and lap times are purple for the session best, green when faster than lap 1, white
-    when slower; out, in and invalid laps are grey.
+  - The session picked here is the one the Laps tab's lap table shows (and the other way round).
 - **Stints**: per run lap time with a trend line, tyre wear, fuel, VE and tyre temperatures.
   - Fuel correction (toggle) takes away the lap time the fuel weight costs, at a fixed s per kg per lap
     (default 0.03 for GT3, 0.035 for prototypes; fuel taken as 0.75 kg/L).
   - The compound line shows degradation per compound over the race reference runs.
-- **Laps**: distance traces of the compared laps with the delta to the reference and corner numbers, and the
-  track map beside them.
+- **Laps**: the lap selector top left, the track map below it and the distance traces on the right.
+  - Lap selector: pick the session, then tick Selected to compare a lap (up to 6, from any sessions); the
+    box shows the order ticked. Lap 1 is the baseline and draws red, 2 blue, 3 green. Columns: Lap #,
+    sectors 1 to 3, lap time, delta to the fastest lap. Sectors and lap times are purple for the session
+    best, green when faster than lap 1, white when slower; out, in and invalid laps are grey. The list under
+    the table holds the compared laps: double-click one to make it the baseline, Delete to remove it.
+  - Traces show the delta to the baseline, corner labels on the strip above and the sector lines (yellow
+    dashed).
   - A white bar runs across every trace: drag it, click a trace or the map to move it, or use the arrow
     keys (Shift for 20 m steps).
   - The box above each trace shows each lap's value at the bar, in the lap's colour.
@@ -93,6 +96,11 @@ and shown as one session.
     (x0.25 to x4).
   - Corner table: minimum speed and where, braking point, throttle pick-up and time through each corner.
     Click a row to zoom the map to the corner.
+- Both maps draw the start/finish line (white) and the sector lines (yellow), and label the corners.
+  - Sector lines come from LMU's own sector counter in the session's file (or another session on the same
+    layout), else from `circuits.json`.
+  - Corners come from `circuits.json` (official numbers, or names at Le Mans and Spa), else the live tool's
+    track file, else are detected from the lap's curvature. Corners close together share a label (T8-10).
 - Laps from LMU's files are drawn on one map origin, so laps from different sessions line up. The tool's own
   recordings use the game's world coordinates and are not drawn on the same map as LMU laps.
 - **Setups**: two session setups side by side, only the changes by default, with each session's best and
@@ -104,6 +112,13 @@ Race reference runs
 - Runs ticked as race reference at the race plan's track feed Race setup: expected fuel and VE use, the
   start lap time and the lap time trend per compound. The source shows as *reference runs*, ranked under
   values you typed or imported, so it never overwrites them.
+
+## Circuit table (`circuits.json`)
+- One record per LMU layout: the names it matches (layout or track name), its length, the sector lines and
+  the turns as `[distance m, label, name]`. A layout matches when the name matches and the length is within
+  150 m.
+- Distances are apexes measured from LMU telemetry. Monza, Algarve, Bahrain (GP and Paddock), Le Mans, Spa,
+  Fuji and the Sebring School circuit are in it; edit a label or distance in the file and reopen the tool.
 
 ## Track files (`tracks/<track>.json`)
 - Each file is learned from the field and saved on close or with Save track file. It holds:
