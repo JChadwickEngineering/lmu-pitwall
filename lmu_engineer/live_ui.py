@@ -214,11 +214,6 @@ class TimingTab(QtWidgets.QWidget):
         self.flags = FlagStrip()
         top.addWidget(self.flags)
         top.addStretch(1)
-        key = QtWidgets.QLabel(f"<span style='color:{STATE_COL[LT.PURPLE]}'>class best</span>  "
-                               f"<span style='color:{STATE_COL[LT.GREEN]}'>personal best</span>  "
-                               f"<span style='color:{STATE_COL[LT.OLD]}'>previous lap</span>  "
-                               f"<span style='color:{STATE_COL[LT.INVALID]}'>time deleted</span>")
-        top.addWidget(key)
         lay.addLayout(top)
         self.table = QtWidgets.QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels(self.COLS)
@@ -232,12 +227,10 @@ class TimingTab(QtWidgets.QWidget):
         hh.setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
         hh.setStretchLastSection(True)           # spare width after the status column, not inside the table
         lay.addWidget(self.table, 1)
-        note = QtWidgets.QLabel("Gap: to the class leader. Int: to the car ahead in class. Sectors fill in as each "
-                                "is completed; until then the previous lap's time shows dimmed. Status: PIT in the "
-                                "pit lane, OUT out lap, STOP stopped on track, GAR in the garage.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM};")
-        lay.addWidget(note)
+        self.table.setToolTip("Purple: class best. Green: personal best. Grey: previous lap. Red: time deleted.\n"
+                              "Gap: to the class leader. Int: to the car ahead in class.\nSectors fill in as each "
+                              "is completed; until then the previous lap's time shows dimmed.\nStatus: PIT in the "
+                              "pit lane, OUT out lap, STOP stopped on track, GAR in the garage.")
 
     def refresh(self, board: LT.TimingBoard, snap, me, team_ids):
         if snap is None:
@@ -351,17 +344,11 @@ class RaceControlTab(QtWidgets.QWidget):
         hh.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
         lay.addWidget(self.table, 1)
-        note = QtWidgets.QLabel(
-            "LMU gives no race control messages as text, so these events are read from the timing data: "
-            "local yellows per sector, cars stopped on track, penalties added and served, laps whose time will "
-            "not count, retirements and new class best laps. Off track is every car's position across the "
-            "track against the track edge (all four wheels out), not the game's track-limits ruling; track "
-            "limits steps are only known for cars whose telemetry the game sends (your own car when driving, "
-            "usually not others). Penalty reasons and track-limit points reach LMU's results file at the end "
-            "of the session (ANALYSIS, Results).")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM};")
-        lay.addWidget(note)
+        self.table.setToolTip(
+            "Events read from the timing data (LMU sends no race control text): local yellows, stopped cars, "
+            "penalties, deleted laps, retirements and class best laps.\nOff track: all four wheels past the track "
+            "edge, not the game's track-limits ruling.\nPenalty reasons and track-limit points: ANALYSIS, Results, "
+            "after the session.")
         self.rc: Optional[LT.RaceControl] = None
         self.me, self.team_ids = None, set()
         self._shown = -1

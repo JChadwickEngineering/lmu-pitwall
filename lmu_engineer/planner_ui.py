@@ -607,22 +607,16 @@ class RaceSetupTab(QtWidgets.QWidget):
         form = QtWidgets.QFormLayout(box)
         for k in ("pit_loss_s", "tyre_s", "driver_s", "refuel_lps"):
             self.panel.add(form, k)
-        note = QtWidgets.QLabel("Stop time = pit lane loss + the longer of refuelling and the tyre change "
-                                "+ driver change. Pit lane loss is measured from the field; refuel rate, "
-                                "tyre and driver change times from your own stops.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        form.addRow(note)
+        box.setToolTip("Stop time = pit lane loss + the longer of refuelling and the tyre change + driver change.\n"
+                       "Pit lane loss is measured from the field; refuel rate, tyre and driver change times from "
+                       "your own stops.")
         col2.addWidget(box)
         box = QtWidgets.QGroupBox("Fuel, energy and lap time")
         form = QtWidgets.QFormLayout(box)
         for k in ("fuel_per_lap", "ve_per_lap", "slow_pct", "ve_margin_laps"):
             self.panel.add(form, k)
-        note = QtWidgets.QLabel("Expected use plans the race before it starts (filled from practice). Once the "
-                                "race runs, measured use per lap takes over.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        form.addRow(note)
+        box.setToolTip("Expected use plans the race before it starts (filled from practice). Once the race "
+                       "runs, measured use per lap takes over.")
         col2.addWidget(box)
         box = QtWidgets.QGroupBox("Tyre allocation")
         v = QtWidgets.QVBoxLayout(box)
@@ -663,11 +657,8 @@ class RaceSetupTab(QtWidgets.QWidget):
             self.fc.append((lab, cb))
         for k in ("quali", "quali_air", "quali_track", "race_temps"):
             self.panel.add(form, k)
-        note = QtWidgets.QLabel("Forecast blocks are fifths of the race, read from the game's forecast screen. "
-                                "The plan flags WET IN DRY and SLICK IN RAIN against the block a stint starts in.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        form.addRow(note)
+        box.setToolTip("Forecast blocks are fifths of the race, read from the game's forecast screen.\n"
+                       "The plan flags WET IN DRY and SLICK IN RAIN against the block a stint starts in.")
         col3.addWidget(box)
         if excel_box is not None:
             col3.addWidget(excel_box)
@@ -961,12 +952,10 @@ class StintPlanTab(QtWidgets.QWidget):
         b = QtWidgets.QPushButton("Delete selected laps")
         b.clicked.connect(self._delete_laps)
         row.addWidget(b)
-        note = QtWidgets.QLabel("Counted: laps in the stint's average lap time. In and out laps never count; laps more "
-                                "than the set % slower than the stint median are left out automatically. Tick or untick "
-                                "to decide yourself, right-click to give it back to the tool. Fuel and VE use every lap.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        row.addWidget(note, 1)
+        self.laps.setToolTip("Counted: laps in the stint's average lap time. In and out laps never count; laps more "
+                             "than the set % slower than the stint median are left out automatically.\nTick or untick "
+                             "to decide yourself, right-click to give it back to the tool. Fuel and VE use every lap.")
+        row.addStretch(1)
         lv.addLayout(row)
         split.addWidget(self.lap_box)
         split.setStretchFactor(0, 3)
@@ -1613,10 +1602,11 @@ class CarSetupTab(QtWidgets.QWidget):
                         changed.append(row["label"])
             _key, path = self.hub._setups_file()
             n_ses = len(self.hub.session_setups)
-            self.info.setText(f"Typed setups are saved per track and car in setups/{os.path.basename(path)}. "
-                              + (f"{n_ses} setups from LMU's telemetry files at this track are listed as 'Session: ...' "
-                                 f"(read-only; Duplicate one to plan from it)." if n_ses else
-                                 "Setups you ran appear here as 'Session: ...' once LMU has recorded a session at this track."))
+            self.info.setText("")
+            self.cur.setToolTip(f"Typed setups are saved per track and car in setups/{os.path.basename(path)}. "
+                                + (f"{n_ses} setups from LMU's telemetry files at this track are listed as 'Session: ...' "
+                                   f"(read-only; Duplicate one to plan from it)." if n_ses else
+                                   "Setups you ran appear here as 'Session: ...' once LMU has recorded a session at this track."))
             self.changes.setText(f"<span style='color:{AMBER if n_changed else DIM}'>"
                                  + (f"{n_changed} changes against the compared setup: {', '.join(changed[:12])}"
                                     + ("..." if len(changed) > 12 else "") if n_changed

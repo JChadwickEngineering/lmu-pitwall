@@ -30,7 +30,7 @@ import planner as P
 import results_xml as RX
 import session_analysis as SA
 import sources
-from analysis_ui import AnalysisWorkspace
+from analysis_ui import AnalysisWorkspace, distance_axis
 from excel_link import ExcelLink
 from library import Library, norm_track
 from recorder import SessionRecorder
@@ -51,6 +51,9 @@ CLASS_COLOURS = {"Hypercar": "#e5484d", "LMP2": "#3e63dd", "LMGT3": "#30a46c", "
                  "GTE": "#f5a524"}
 SPARE_COLOURS = ["#12a594", "#f76b15", "#d6409f", "#8e4ec6"]
 BG, PANEL, FG, DIM = "#0f1318", "#171c23", "#d5dbe3", "#7d8794"
+# car panel accents
+P_ACC, P_LINE, P_TRACK = "#4cc2ff", "#2a313b", "#232a33"
+P_GREEN, P_RED, P_AMBER, P_BLUE, P_PURPLE = "#30a46c", "#e5484d", "#f5a524", "#4cc2ff", "#c77dff"
 
 DEFAULTS = {"mode": "observed", "lane_loss": 25.0, "service": 35.0, "assume_due": True,
             "default_stint": 0, "t_ref": 0.0, "window": 12.0, "other_classes": False, "log": True,
@@ -58,6 +61,7 @@ DEFAULTS = {"mode": "observed", "lane_loss": 25.0, "service": 35.0, "assume_due"
             "ring_all": False, "last_call_s": 5.0, "marker_s": 30.0, "use_fuel": True,
             "excel_live": True, "excel_book": "", "lmu_dir": lmu_files.DEFAULT_DIR,
             "pit_view": "ring"}
+
 
 
 def fmt_time(t):
@@ -281,11 +285,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ref_lbl.setStyleSheet(f"color:{DIM};")
         self.ref_lbl.setWordWrap(True)
         side.addWidget(self.ref_lbl)
-        mono = QtGui.QFont("Consolas")
-        mono.setStyleHint(QtGui.QFont.Monospace)
-        mono.setPointSize(11)
         self.num = QtWidgets.QLabel("-")
-        self.num.setFont(mono)
+        self.num.setStyleSheet(f"background:{PANEL}; border:1px solid {P_LINE}; border-radius:6px; padding:8px 10px;")
         self.num.setAlignment(QtCore.Qt.AlignTop)
         self.num.setTextFormat(QtCore.Qt.RichText)
         side.addWidget(self.num)
@@ -342,7 +343,6 @@ class MainWindow(QtWidgets.QMainWindow):
         strip.setMaximumHeight(22)
         self.corner_strip = strip
         rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "#ffd60a")], False, None)] + vis
-        tall = {"delta": 3, "speed": 3, "pedals": 2}
         self._plot_yr = []
         for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
             # value-axis floor/ceiling: the plot's fixed range, or a zero floor for non-negative channels
@@ -363,12 +363,9 @@ class MainWindow(QtWidgets.QMainWindow):
             p.setXLink(strip)
             if yr:
                 p.setYRange(*yr)
-            if i == len(rows) - 1:
-                p.setLabel("bottom", "lap distance (m)")
-            else:                                  # one shared distance scale, at the bottom
-                p.getAxis("bottom").setStyle(showValues=False)
-                p.getAxis("bottom").setHeight(4)
-            self.gl.ci.layout.setRowStretchFactor(i + 1, tall.get(pid, 1) * 10)
+            p.getAxis("bottom").setStyle(showValues=False)     # one shared distance scale, in its own row
+            p.getAxis("bottom").setHeight(4)
+            self.gl.ci.layout.setRowStretchFactor(i + 1, 10)      # every trace the same height
             if pid == "delta":
                 p.addLine(y=0, pen=pg.mkPen("#7d8794", style=QtCore.Qt.DashLine))
                 p.enableAutoRange(axis="y", enable=False)
@@ -384,6 +381,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.cursors.append(cur)
             self.plots.append(p)
         self.gl.ci.layout.setRowStretchFactor(0, 0)
+        distance_axis(self.gl, len(rows) + 1, strip, self.AXIS_W)
         self.delta_plot = self.plots[0]
         self._xr = None
         self._lock_axes(self.laps.L)
@@ -499,12 +497,9 @@ class MainWindow(QtWidgets.QMainWindow):
         hh = self.pit_table.horizontalHeader()
         hh.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
         right.addWidget(self.pit_table, 1)
-        note = QtWidgets.QLabel("Gap after: seconds ahead (+) or behind (-) once you rejoin. P in pit lane, "
-                                "D expected to stop before you rejoin, d due soon. Stop in: f from fuel level, "
-                                "* from the field or plan.")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM};")
-        right.addWidget(note)
+        self.pit_table.setToolTip("Gap after: seconds ahead (+) or behind (-) once you rejoin. P in pit lane, "
+                                  "D expected to stop before you rejoin, d due soon.\nStop in: f from fuel level, "
+                                  "* from the field or plan, h from past results.")
         holder = QtWidgets.QWidget()
         holder.setLayout(right)
         holder.setMaximumWidth(620)
@@ -525,12 +520,8 @@ class MainWindow(QtWidgets.QMainWindow):
         """Live write into an open planner workbook, kept as a backup while the merged planner proves itself."""
         box = QtWidgets.QGroupBox("Excel backup: live write into an open planner")
         lay = QtWidgets.QVBoxLayout(box)
-        info = QtWidgets.QLabel(
-            "Writes each lap into the open workbook: Laptimes B (stint), E (lap time), G (fuel), H (VE), "
-            "P (IN/OUT note) and the driver into Stints C. Only empty rows are written.")
-        info.setWordWrap(True)
-        info.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        lay.addWidget(info)
+        box.setToolTip("Writes each lap into the open workbook: Laptimes B (stint), E (lap time), G (fuel), H (VE), "
+                       "P (IN/OUT note) and the driver into Stints C. Only empty rows are written.")
         row = QtWidgets.QHBoxLayout()
         self.book_combo = QtWidgets.QComboBox()
         self.book_combo.setMinimumWidth(240)
@@ -842,73 +833,121 @@ class MainWindow(QtWidgets.QMainWindow):
         self._lap_rows()
 
     def _numbers(self, me, own):
-        lr = self.laps
-        o = own
+        """The car panel beside the traces: driver, fuel and energy, aids, tyres and engine as cards."""
+        lr, o = self.laps, own
         ch = o.ch
-        rows = []
+        alive = self.health.alive
+        out = []
+        num = "font-family:Consolas,monospace;"
 
-        def head(t):
-            rows.append(f"<span style='color:{DIM}'>{t}</span>")
+        def section(title, extra=""):
+            out.append(f"<tr><td colspan='5' style='padding-top:10px; color:{P_ACC}; font-size:12px; "
+                       f"font-weight:bold;'>{title}<span style='color:{DIM}; font-weight:normal;'>{extra}</span>"
+                       f"</td></tr><tr><td colspan='5' bgcolor='{P_LINE}' style='font-size:1px;'>&nbsp;</td></tr>")
 
-        def line(t):
-            rows.append(t.replace(" ", "&nbsp;"))
+        def cap(t):
+            return f"<span style='color:{DIM}; font-size:11px;'>{t}</span>"
+
+        def val(t, col=FG, size=16, bold=True):
+            return (f"<span style='{num} color:{col}; font-size:{size}px; "
+                    f"{'font-weight:bold;' if bold else ''}'>{t}</span>")
+
+        def strip(items):
+            """Caption over value, side by side across the panel."""
+            cells = "".join(f"<td style='padding:3px 16px 3px 0;'>{cap(c)}<br>{v}</td>" for c, v in items)
+            out.append(f"<tr><td colspan='5'><table cellspacing='0' cellpadding='0'><tr>{cells}</tr></table></td></tr>")
+
+        def bar(frac, col):
+            p = int(round(max(0.0, min(1.0, frac)) * 100)) if frac is not None else 0
+            cells = ((f"<td width='{p}%' bgcolor='{col}' style='font-size:5px;'>&nbsp;</td>" if p > 0 else "")
+                     + (f"<td width='{100 - p}%' bgcolor='{P_TRACK}' style='font-size:5px;'>&nbsp;</td>"
+                        if p < 100 else ""))
+            return f"<table width='100%' cellspacing='0' cellpadding='0'><tr>{cells}</tr></table>"
+
+        def gauge(name, big, unit, frac, col, rate, rate_unit, laps, prev):
+            out.append(f"<tr><td colspan='5' style='padding-top:4px;'>{cap(name)}&nbsp;&nbsp;{val(big, size=20)}"
+                       f"{val(unit, DIM, 13, False)}</td></tr>")
+            out.append(f"<tr><td colspan='5'>{bar(frac, col)}</td></tr>")
+            out.append(f"<tr><td colspan='5'>{val(rate, FG, 14, False)}{val(' ' + rate_unit, DIM, 12, False)}"
+                       f"&nbsp;&nbsp;&nbsp;{val(laps, FG, 14, True)}{val(' laps left', DIM, 12, False)}"
+                       + (cap("&nbsp;&nbsp;(previous stint)") if prev else "") + "</td></tr>")
+
         best = lr.best_for(me.driver)
         dl = lr.delta
-        dcol = "#30a46c" if (dl is not None and dl < 0) else "#e5484d"
-        head("DRIVER")
-        line(f"{me.code} {me.driver[:22]}")
-        line(f"Lap {me.laps + 1:<4} stint {lr.laps[-1]['stint'] if lr.laps else me.n_stops + 1}  "
-             f"last {fmt_time(me.last_lap if me.last_lap > 0 else None)}")
+        dcol = P_GREEN if (dl is not None and dl < 0) else (P_RED if dl is not None else DIM)
+        out.append(f"<tr><td colspan='5'><span style='color:{P_ACC}; font-size:22px; font-weight:bold;'>{me.code}"
+                   f"</span>&nbsp;&nbsp;<span style='font-size:16px;'>{me.driver[:26]}</span></td></tr>")
         if best:
-            line(f"Best {fmt_time(best['time'])}")
+            best_txt = val(fmt_time(best["time"]), P_PURPLE)
         else:
             cb = lr.best_for(None)
-            line("Best -" + (f"   car {fmt_time(cb['time'])} {sources.driver_code(cb['driver'])}" if cb else ""))
-        rows.append(f"Delta&nbsp;<span style='color:{dcol}; font-weight:bold'>{fnum(dl, '{:+.2f}')}</span>")
+            best_txt = (val(fmt_time(cb["time"]), P_PURPLE) + cap(f" car, {sources.driver_code(cb['driver'])}")
+                        if cb else val("-", DIM))
+        strip([("LAP", val(me.laps + 1)),
+               ("STINT", val(lr.laps[-1]["stint"] if lr.laps else me.n_stops + 1)),
+               ("LAST", val(fmt_time(me.last_lap if me.last_lap > 0 else None))),
+               ("BEST", best_txt),
+               ("DELTA", val(fnum(dl, "{:+.2f}"), dcol))])
         if o.source != "telemetry":
-            head("REDUCED VIEW: no telemetry for this car")
-            line(f"Fuel (game fraction) {fnum(me.fuel_frac * 100 if me.fuel_frac is not None else None, '{:.0f}')}%")
-            self.num.setText("<br>".join(rows))
+            section("REDUCED VIEW", "  no telemetry for this car")
+            ff = me.fuel_frac
+            gauge("FUEL", fnum(ff * 100 if ff is not None else None, "{:.0f}"), " %", ff, P_ACC,
+                  "-", "", "-", False)
+            self.num.setText(f"<table width='100%' cellspacing='0' cellpadding='1'>{''.join(out)}</table>")
             return
         (fpl, fcur), (vpl, vcur) = lr.per_lap("fuel_used"), lr.per_lap("ve_used")
-        prev = f"<span style='color:{DIM}'>&nbsp;prev&nbsp;stint</span>"
-        head("FUEL AND ENERGY")
-        line(f"Fuel {fnum(o.fuel, '{:6.1f}')} / {fnum(o.fuel_cap, '{:.0f}')} L")
-        line(f"     {fnum(fpl, '{:5.2f}')} L/lap   {fnum(o.fuel / fpl if (fpl and o.fuel) else None, '{:4.1f}')} laps")
-        if not fcur:
-            rows[-1] += prev
-        if o.ve is not None and self.health.alive("ve"):
-            line(f"VE   {fnum(o.ve, '{:6.1f}')} %")
-            line(f"     {fnum(vpl, '{:5.2f}')} %/lap   {fnum(o.ve / vpl if vpl else None, '{:4.1f}')} laps")
-            if not vcur:
-                rows[-1] += prev
-        if self.health.alive("soc"):
-            line(f"SoC  {fnum(o.soc, '{:6.1f}')} %")
-        alive = self.health.alive
+        section("FUEL AND ENERGY")
+        f_frac = (o.fuel / o.fuel_cap) if (o.fuel is not None and o.fuel_cap) else None
+        gauge("FUEL", fnum(o.fuel, "{:.1f}"), f" / {fnum(o.fuel_cap, '{:.0f}')} L", f_frac,
+              P_AMBER if (f_frac is not None and f_frac < 0.15) else P_ACC,
+              fnum(fpl, "{:.2f}"), "L/lap", fnum(o.fuel / fpl if (fpl and o.fuel) else None, "{:.1f}"), not fcur)
+        if o.ve is not None and alive("ve"):
+            v_frac = o.ve / 100.0
+            gauge("VIRTUAL ENERGY", fnum(o.ve, "{:.1f}"), " %", v_frac,
+                  P_AMBER if v_frac < 0.15 else P_GREEN,
+                  fnum(vpl, "{:.2f}"), "%/lap", fnum(o.ve / vpl if vpl else None, "{:.1f}"), not vcur)
+        if alive("soc") and o.soc is not None:
+            out.append(f"<tr><td colspan='5' style='padding-top:4px;'>{cap('BATTERY')}&nbsp;&nbsp;"
+                       f"{val(fnum(o.soc, '{:.1f}'), size=18)}{val(' %', DIM, 11, False)}</td></tr>")
+            out.append(f"<tr><td colspan='5'>{bar(o.soc / 100.0, P_PURPLE)}</td></tr>")
         if any(alive(k) for k in ("tc", "abs", "motor_map", "bias")):
-            head("DRIVER AIDS")
-            line(f"TC {ch.get('tc', 0):.0f}  slip {ch.get('tc_slip', 0):.0f}  cut {ch.get('tc_cut', 0):.0f}   "
-                 f"ABS {ch.get('abs', 0):.0f}  map {ch.get('motor_map', 0):.0f}")
-            line(f"Bias {fnum(ch.get('bias'), '{:.1f}')} % front  migration {ch.get('migration', 0):.0f}")
+            section("DRIVER AIDS")
+            strip([("TC", val(f"{ch.get('tc', 0):.0f}")), ("SLIP", val(f"{ch.get('tc_slip', 0):.0f}")),
+                   ("CUT", val(f"{ch.get('tc_cut', 0):.0f}")), ("ABS", val(f"{ch.get('abs', 0):.0f}")),
+                   ("MAP", val(f"{ch.get('motor_map', 0):.0f}"))])
+            strip([("BRAKE BIAS", val(fnum(ch.get("bias"), "{:.1f}")) + val(" % front", DIM, 11, False)),
+                   ("MIGRATION", val(f"{ch.get('migration', 0):.0f}"))])
         if o.tyre_t or o.tyre_p:
-            head(f"TYRES  {o.compound_f}/{o.compound_r}      FL     FR     RL     RR")
+            section("TYRES", f"   {o.compound_f} / {o.compound_r}")
+            hdr = "".join(f"<td align='right' style='color:{DIM}; font-size:11px; font-weight:bold;'>{w}</td>"
+                          for w in ("FL", "FR", "RL", "RR"))
+            out.append(f"<tr><td></td>{hdr}</tr>")
+
+            def tyre_row(name, vals, fmt, colour=lambda v: FG):
+                cells = "".join(f"<td align='right' style='padding-left:6px;'>{val(fmt.format(v), colour(v), 15)}</td>"
+                                for v in vals)
+                out.append(f"<tr><td>{cap(name)}</td>{cells}</tr>")
             if o.tyre_t:
-                line("Temp C (centre) " + " ".join(f"{t[1]:6.1f}" for t in o.tyre_t))
+                tyre_row("Temp &deg;C", [t[1] for t in o.tyre_t], "{:.1f}",
+                         lambda v: P_BLUE if v < 65 else (P_RED if v > 105 else P_GREEN))
             if o.tyre_p:
-                line("Press kPa       " + " ".join(f"{p:6.1f}" for p in o.tyre_p))
+                tyre_row("Press kPa", o.tyre_p, "{:.1f}")
             if o.tyre_wear:
-                line("Life %          " + " ".join(f"{w * 100:6.1f}" for w in o.tyre_wear))
+                tyre_row("Life %", [w * 100 for w in o.tyre_wear], "{:.1f}",
+                         lambda v: P_RED if v < 40 else (P_AMBER if v < 70 else FG))
             if o.brake_t:
-                line("Brake C         " + " ".join(f"{b:6.0f}" for b in o.brake_t))
+                tyre_row("Brake &deg;C", o.brake_t, "{:.0f}",
+                         lambda v: P_BLUE if v < 200 else (P_RED if v > 900 else FG))
         if alive("water") or alive("oil"):
-            head("ENGINE")
-            line(f"Water {fnum(ch.get('water'))} C   oil {fnum(ch.get('oil'))} C")
+            section("ENGINE")
+            strip([("WATER", val(fnum(ch.get("water"))) + val(" &deg;C", DIM, 11, False)),
+                   ("OIL", val(fnum(ch.get("oil"))) + val(" &deg;C", DIM, 11, False))])
         hidden = [channels.CHANNELS[k][0] for pid, _t, _u, chans, *_ in channels.LIVE_PLOTS if pid in self.s["plots"]
                   for k, _c in chans if not self.health.alive(k)]
         if hidden:
-            head("HIDDEN (no data for this car)")
-            line(", ".join(hidden)[:160])
-        self.num.setText("<br>".join(rows))
+            section("NO DATA FOR THIS CAR")
+            out.append(f"<tr><td colspan='5'>{cap(', '.join(hidden)[:160])}</td></tr>")
+        self.num.setText(f"<table width='100%' cellspacing='0' cellpadding='1'>{''.join(out)}</table>")
 
     def _lap_rows(self):
         lr = self.laps

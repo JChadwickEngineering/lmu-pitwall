@@ -32,6 +32,40 @@ RUN_COLOURS = ["#4cc2ff", "#f5a524", "#30a46c", "#e5484d", "#c77dff", "#12a594",
 W_COL = channels.W_COL
 MAX_LAPS = 6
 EXTRA_PLOTS = [("lateral", "Distance from track centre", "m, + is right", [("lateral", "#d5dbe3")], False, None, False)]
+
+
+def distance_axis(gl, row, link, axis_w):
+    """The shared lap-distance scale in a row of its own, so the last trace is no shorter than the others."""
+    ax = gl.addPlot(row=row, col=0)
+    ax.hideButtons()
+    ax.setMenuEnabled(False)
+    ax.setMouseEnabled(x=False, y=False)
+    left = ax.getAxis("left")
+    left.setStyle(showValues=False)
+    left.setPen(pg.mkPen(None))
+    left.setWidth(axis_w)
+    ax.getAxis("bottom").enableAutoSIPrefix(False)
+    ax.setLabel("bottom", "lap distance (m)")
+    ax.getViewBox().setMaximumHeight(0)
+    ax.setMaximumHeight(46)
+    ax.setXLink(link)
+    gl.ci.layout.setRowStretchFactor(row, 0)
+    return ax
+
+
+def _split_pedals(plots):
+    """Laps are told apart by colour here, so throttle and brake each get their own graph."""
+    out = []
+    for p in plots:
+        if p[0] == "pedals":
+            out += [("throttle", "Throttle", "%", [("throttle", "#30a46c")], False, (0, 105), True),
+                    ("brake", "Brake", "%", [("brake", "#e5484d")], False, (0, 105), True)]
+        else:
+            out.append(p)
+    return out
+
+
+AN_PLOTS = _split_pedals(channels.PLOTS) + EXTRA_PLOTS
 COLOUR_BY = [("speed", "Speed"), ("throttle", "Throttle"), ("brake", "Brake"), ("gear", "Gear"),
              ("lat_g", "Lateral g"), ("long_g", "Longitudinal g"), ("delta", "Delta to reference"),
              ("tc_active", "TC active"), ("abs_active", "ABS active"), ("steer", "Steering"),
@@ -403,19 +437,17 @@ class SessionsTab(QtWidgets.QWidget):
         row.addWidget(self.keep)
         row.addStretch(1)
         rv.addLayout(row)
-        lab = QtWidgets.QLabel("Runs (laps between pit visits). Tick Race reference to feed the race plan.")
+        lab = QtWidgets.QLabel("Runs")
         lab.setStyleSheet(f"color:{DIM};")
         rv.addWidget(lab)
         self.runs = _table(["Run", "Laps", "Clean", "Compound", "Driver", "Best", "Average", "Trend s/lap",
                             "Fuel/lap", "VE/lap", "Race reference"])
         self.runs.setMaximumHeight(260)
+        self.runs.setToolTip("Laps between pit visits. Tick Race reference to feed the race plan.")
         self.runs.itemChanged.connect(self._ref_ticked)
         rv.addWidget(self.runs)
         self.runs.setStyleSheet(TICK_STYLE)
         rv.addStretch(1)
-        lab = QtWidgets.QLabel("Pick laps to compare on the Laps tab: this session is the one its lap table shows.")
-        lab.setStyleSheet(f"color:{DIM};")
-        rv.addWidget(lab)
         lab = QtWidgets.QLabel("Notes")
         lab.setStyleSheet(f"color:{DIM};")
         rv.addWidget(lab)
@@ -616,11 +648,11 @@ class StintsTab(QtWidgets.QWidget):
         self._loading = False
         lay = QtWidgets.QHBoxLayout(self)
         left = QtWidgets.QVBoxLayout()
-        lab = QtWidgets.QLabel("Runs to show: this session's, plus every race reference run at this track")
-        lab.setWordWrap(True)
+        lab = QtWidgets.QLabel("Runs")
         lab.setStyleSheet(f"color:{DIM};")
         left.addWidget(lab)
         self.list = QtWidgets.QListWidget()
+        self.list.setToolTip("This session's runs, plus every race reference run at this track")
         self.list.itemChanged.connect(lambda _i: None if self._loading else self.redraw())
         left.addWidget(self.list, 1)
         box = QtWidgets.QGroupBox("Fuel correction")
@@ -642,11 +674,8 @@ class StintsTab(QtWidgets.QWidget):
         self.slow.setValue(float(st.s["an_slow_pct"]))
         self.slow.valueChanged.connect(self._slow)
         form.addRow("Leave out laps", self.slow)
-        note = QtWidgets.QLabel(f"Fuel at {SA.FUEL_DENSITY} kg/L. Deg is the corrected trend (tyres alone); "
-                                "trend is raw (tyres and fuel burn, what a stint really does).")
-        note.setWordWrap(True)
-        note.setStyleSheet(f"color:{DIM}; font-size:11px;")
-        form.addRow(note)
+        box.setToolTip(f"Fuel at {SA.FUEL_DENSITY} kg/L. Deg is the corrected trend (tyres alone); "
+                       "trend is raw (tyres and fuel burn, what a stint really does).")
         left.addWidget(box)
         b = QtWidgets.QPushButton("Send race reference runs to the race plan")
         b.clicked.connect(lambda: self.send_reference(True))
@@ -838,6 +867,12 @@ class LapSelector(QtWidgets.QWidget):
         st.names_changed.connect(lambda: self.names.setChecked(bool(st.s["an_corner_names"])))
         row2.addWidget(self.names)
         row2.addStretch(1)
+        self.clear_btn = QtWidgets.QPushButton("✕  Clear selection")
+        self.clear_btn.setToolTip("Untick every selected lap, in this session and any other")
+        self.clear_btn.setStyleSheet("QPushButton { padding: 2px 8px; } "
+                                     "QPushButton:enabled { color: #ff8a8a; border: 1px solid #5a2a2e; }")
+        self.clear_btn.clicked.connect(self._clear)
+        row2.addWidget(self.clear_btn)
         lay.addLayout(row2)
         self.laps = _table(["Lap #", "Sector 1", "Sector 2", "Sector 3", "Laptime", "Delta to FL", "Selected"])
         self.laps.itemChanged.connect(self._lap_ticked)
@@ -853,7 +888,9 @@ class LapSelector(QtWidgets.QWidget):
         st.entries_changed.connect(self._sessions)
         st.session_changed.connect(self._session_changed)
         st.laps_changed.connect(self._fill_laps)
+        st.laps_changed.connect(self._clear_state)
         self._sessions()
+        self._clear_state()
 
     def showEvent(self, ev):
         super().showEvent(ev)
@@ -867,6 +904,16 @@ class LapSelector(QtWidgets.QWidget):
         sb = 14                                               # the theme's scroll bar, when there is one
         w = sum(t.columnWidth(c) for c in range(t.columnCount())) + sb + 2 * t.frameWidth()
         self.width_changed.emit(max(w, self.layout().itemAt(0).minimumSize().width()))
+
+    def _clear_state(self):
+        """The X button shows how many laps are selected, including those in sessions not on screen."""
+        n = len(self.st.laps)
+        self.clear_btn.setEnabled(n > 0)
+        self.clear_btn.setText(f"✕  Clear {n} lap{'s' if n != 1 else ''}" if n else "✕  Clear selection")
+
+    def _clear(self):
+        self._note("")
+        self.st.clear_laps()
 
     def _hide_toggled(self, on):
         self.st.s["an_hide_invalid"] = bool(on)
@@ -1219,16 +1266,18 @@ class LapMap(QtWidgets.QWidget):
                                                           connect="finite"), c))
                         i0 = k
                 wins = [int((best == j).sum()) for j in range(len(lt))]
-                notes.append("Underlay: the quickest lap in each mini-sector. " + ", ".join(
+                notes.append("Mini-sectors: " + ", ".join(
                     f"<span style='color:{c}'>{self.st.label(eid, n, True)}</span> {w}"
-                    for (c, eid, n, _t), w in zip(lt, wins)) + " mini-sectors.")
+                    for (c, eid, n, _t), w in zip(lt, wins)))
             else:
                 notes.append("Add a second lap to compare mini-sectors.")
         chan = None
         if mode.startswith("ch:"):
             pick = self.lap_cb.currentData()
             chan = next((x for x in lt if (x[1], x[2]) == pick), lt[0])
-            notes.append(self._colour_by(chan, mode[3:], ref))
+            note = self._colour_by(chan, mode[3:], ref)
+            if note:
+                notes.append(note)
         for j, (col, eid, n, tr) in reversed(list(enumerate(lt)) if mode != "track" else []):
             if chan is not None and (eid, n) == (chan[1], chan[2]):
                 continue
@@ -1410,13 +1459,13 @@ class LapMap(QtWidgets.QWidget):
             vals = SA.delta_trace(tr, ref)
             vals = np.gradient(np.nan_to_num(vals)) / max(tr["d"][1] - tr["d"][0], 1e-6) * 100.0   # s per 100 m
             lo, hi, cmap = -0.05, 0.05, DELTA_MAP
-            note = "Delta: green gains time on the reference, red loses it (s per 100 m)."
+            note = ""
         elif key in tr:
             vals = tr[key]
             ok = ~np.isnan(vals)
             lo, hi = (float(np.percentile(vals[ok], 2)), float(np.percentile(vals[ok], 98))) if ok.any() else (0, 1)
             cmap = CMAP
-            note = f"{dict(COLOUR_BY).get(key, key)}: blue {lo:.1f}, amber mid, red {hi:.1f}."
+            note = ""
         else:
             vals, lo, hi, cmap = np.zeros_like(tr["d"]), 0, 1, CMAP
             note = "That channel is not recorded for this lap."
@@ -1426,7 +1475,7 @@ class LapMap(QtWidgets.QWidget):
         sc = pg.ScatterPlotItem(tr["x"][ok], tr["y"][ok], size=10, pen=None,
                                 brush=[pg.mkBrush(c) for c, o in zip(cols, ok) if o])
         self.map.addItem(sc)
-        return f"<span style='color:{col}'>{self.st.label(eid, n, True)}</span> coloured. " + note
+        return note
 
     # -- cursor
     def set_cursor(self, d):
@@ -1460,7 +1509,7 @@ class LapMap(QtWidgets.QWidget):
                 self.map.centre_on(*p0)
         lines = list(self._notes)
         if gaps:
-            lines.append("At the reference's time, track distance ahead (+) or behind (-): " + ", ".join(gaps))
+            lines.append("Gap: " + ", ".join(gaps))
         self.info.setText("<br>".join(lines))
 
     def showEvent(self, ev):
@@ -1501,13 +1550,16 @@ class LapsTab(QtWidgets.QWidget):
         super().__init__()
         self.st = st
         self.s = settings
-        self.s.setdefault("an_plots", ["speed", "pedals", "gear", "steer"])
+        self.s.setdefault("an_plots", ["speed", "throttle", "brake", "gear", "steer"])
+        if "pedals" in self.s["an_plots"]:              # saved before throttle and brake were split
+            i = self.s["an_plots"].index("pedals")
+            self.s["an_plots"][i:i + 1] = ["throttle", "brake"]
         lay = QtWidgets.QHBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         self.ch_btn = QtWidgets.QPushButton("Channels")
         menu = QtWidgets.QMenu(self)
         self.actions = {}
-        for pid, title, *_ in channels.PLOTS + EXTRA_PLOTS:
+        for pid, title, *_ in AN_PLOTS:
             a = menu.addAction(title)
             a.setCheckable(True)
             a.setChecked(pid in self.s["an_plots"])
@@ -1534,10 +1586,6 @@ class LapsTab(QtWidgets.QWidget):
         self.gl = pg.GraphicsLayoutWidget()
         self.gl.installEventFilter(self)
         rv.addWidget(self.gl, 1)
-        hint = QtWidgets.QLabel("Drag the white bar on the traces, click a trace or the map to move it, or use the "
-                                "arrow keys (Shift: 20 m steps). Yellow dashed lines are the sector lines.")
-        hint.setStyleSheet(f"color:{DIM};")
-        rv.addWidget(hint)
         split.addWidget(right)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
@@ -1577,7 +1625,7 @@ class LapsTab(QtWidgets.QWidget):
         L = max(tr["d"][-1] for *_x, tr in lt)
         self._L = L
         rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "")], False, None)]
-        for pid, title, unit, chans, step, yr, _d in channels.PLOTS + EXTRA_PLOTS:
+        for pid, title, unit, chans, step, yr, _d in AN_PLOTS:
             if pid in self.s["an_plots"] and any(k in tr for *_x, tr in lt for k, _c in chans):
                 rows.append((pid, title, unit, chans, step, yr))
         strip = self.strip = self.gl.addPlot(row=0, col=0)
@@ -1602,7 +1650,6 @@ class LapsTab(QtWidgets.QWidget):
                                     border=pg.mkPen("#7d8794"))
         self.dist_txt.setZValue(20)
         strip.addItem(self.dist_txt)
-        tall = {"delta": 3, "speed": 3, "pedals": 2}
         for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
             p = self.gl.addPlot(row=i + 1, col=0)
             p.showGrid(x=True, y=True, alpha=0.15)
@@ -1615,12 +1662,9 @@ class LapsTab(QtWidgets.QWidget):
             p.setXLink(strip)
             if yr:
                 p.setYRange(*yr)
-            if i < len(rows) - 1:
-                p.getAxis("bottom").setStyle(showValues=False)
-                p.getAxis("bottom").setHeight(4)
-            else:
-                p.setLabel("bottom", "lap distance (m)")
-            self.gl.ci.layout.setRowStretchFactor(i + 1, tall.get(pid, 1) * 10)
+            p.getAxis("bottom").setStyle(showValues=False)     # one shared distance scale, in its own row
+            p.getAxis("bottom").setHeight(4)
+            self.gl.ci.layout.setRowStretchFactor(i + 1, 10)      # every trace the same height
             for d, _l in corners:
                 p.addItem(pg.InfiniteLine(pos=d, angle=90, pen=pg.mkPen((90, 100, 115, 90), width=1)))
             for d in sectors:
@@ -1644,6 +1688,7 @@ class LapsTab(QtWidgets.QWidget):
             p.getViewBox().setLimits(xMin=0, xMax=L, minXRange=40)
             p.setXRange(0, L, padding=0)
         self.gl.ci.layout.setRowStretchFactor(0, 0)
+        distance_axis(self.gl, len(rows) + 1, strip, 46)
         self._rows = rows
         self._place_labels()
         self._cursor(self.st.cursor_d)
@@ -1778,20 +1823,23 @@ class TrackMapTab(QtWidgets.QWidget):
         right = QtWidgets.QWidget()
         rv = QtWidgets.QVBoxLayout(right)
         rv.setContentsMargins(0, 0, 0, 0)
-        lab = QtWidgets.QLabel("Corners: minimum speed and where, braking point (brake over 10 %), throttle "
-                               "pick-up (over 20 % after the slowest point) and time through the corner. "
-                               "Click a row to zoom the map to the corner.")
-        lab.setWordWrap(True)
-        lab.setStyleSheet(f"color:{DIM};")
-        rv.addWidget(lab)
         self.names = QtWidgets.QCheckBox("Corner names")
         self.names.setToolTip("Show corner names beside the turn numbers where the names are known")
         self.names.setChecked(bool(st.s["an_corner_names"]))
         self.names.toggled.connect(st.set_names)
         st.names_changed.connect(lambda: self.names.setChecked(bool(st.s["an_corner_names"])))
         rv.addWidget(self.names)
+        self.key = QtWidgets.QLabel("")                # which lap each number in the Lap column is
+        self.key.setTextFormat(QtCore.Qt.RichText)
+        self.key.setWordWrap(True)
+        self.key.setStyleSheet(f"background:#11161c; border:1px solid #2a313b; border-radius:4px; padding:4px 8px;")
+        self.key.hide()
+        rv.addWidget(self.key)
         self.table = _table(["Corner", "Lap", "Min km/h", "at m", "Brake at m", "Throttle at m", "Time s", "vs ref s"])
         self.table.cellClicked.connect(self._row)
+        self.table.setToolTip("Minimum speed and where, braking point (brake over 10 %), throttle pick-up (over 20 % "
+                              "after the slowest point) and time through the corner.\nClick a row to zoom the map "
+                              "to the corner.")
         rv.addWidget(self.table, 1)
         split.addWidget(right)
         split.setSizes([1080, 580])
@@ -1859,7 +1907,15 @@ class TrackMapTab(QtWidgets.QWidget):
         self._rows = []
         if not lt:
             self.table.setRowCount(0)
+            self.key.hide()
             return
+        tag = {(eid, n): str(k + 1) for k, (_c, eid, n, _t) in enumerate(lt)}
+        self.key.setText("&nbsp;&nbsp;&nbsp;&nbsp;".join(
+            f"<span style='color:{col}; font-weight:bold;'>{tag[(eid, n)]}</span>&nbsp;"
+            f"<span style='color:{col};'>{self.st.label(eid, n, True)}</span>"
+            + (f"<span style='color:{DIM};'>&nbsp;(ref)</span>" if k == 0 else "")
+            for k, (col, eid, n, _t) in enumerate(lt)))
+        self.key.show()
         e0 = self.st.entry(lt[0][1])
         L = e0.main["L"] if e0 else lt[0][3]["d"][-1]
         cs = self.st.corners(e0, lt[0][3]) if e0 else []
@@ -1873,7 +1929,7 @@ class TrackMapTab(QtWidgets.QWidget):
                     continue
                 dt = (m["time"] - ref["time"]) if (ref and m["time"] is not None and ref["time"] is not None) else None
                 name = self.st.corner_name(e0, lab) if (e0 and self.st.s["an_corner_names"]) else ""
-                rows.append((col, m, [turn_number(lab) + (f"  {name}" if name else ""), self.st.label(eid, n, True), fnum(m["min_speed"], "{:.0f}"),
+                rows.append((col, m, [turn_number(lab) + (f"  {name}" if name else ""), tag[(eid, n)], fnum(m["min_speed"], "{:.0f}"),
                                       fnum(m["min_at"], "{:.0f}"), fnum(m["brake_at"], "{:.0f}"),
                                       fnum(m["throttle_at"], "{:.0f}"), fnum(m["time"], "{:.3f}"),
                                       fnum(dt, "{:+.3f}") if (eid, n) != (per[0][1], per[0][2]) else "ref"]))
@@ -2373,3 +2429,5 @@ class AnalysisWorkspace(QtWidgets.QTabWidget):
                         (self.map, "Track map"), (self.setups, "Setups"),
                         (self.race, "Race summary"), (self.results, "Results")):
             self.addTab(w, name)
+        self.setTabToolTip(self.indexOf(self.laps), "Drag the white bar on the traces, click a trace or the map to "
+                           "move it, or use the arrow keys (Shift: 20 m steps). Yellow dashed lines are the sectors.")
