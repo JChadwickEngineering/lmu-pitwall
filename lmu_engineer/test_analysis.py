@@ -159,7 +159,9 @@ def check_stats(s):
     assert abs(rc["deg"] - (0.1 + 2.5 * 0.75 * 0.03)) < 0.01, rc["deg"]
     r2 = SA.run_stats(s, 2, effect=0.03, correct=False)
     ref = SA.reference_figures([(s, r1), (s, r2)])
-    assert abs(ref["start_lap_s"] - 19.9) < 1e-6, ref["start_lap_s"]
+    # run 1 (5 clean laps) gives its fresh-tyre lap from the trend; run 2 is too short for a trend
+    assert r2["clean"] < SA.TREND_MIN_LAPS, r2["clean"]
+    assert abs(ref["start_lap_s"] - (19.9 + r2["avg"]) / 2) < 1e-6, (ref["start_lap_s"], r2["avg"])   # run 1: 20.2 - 0.1 x 3
     assert abs(ref["deg"]["Medium"] - 0.1) < 1e-6 and abs(ref["fuel_per_lap"] - 2.5) < 0.1
     st = SA.session_stats(s)
     assert st["best"] == 20.0 and abs(st["theoretical"] - 20.0) < 1e-6 and st["stops"] == 1

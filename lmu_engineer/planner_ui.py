@@ -22,7 +22,7 @@ BG, PANEL, FG, DIM = "#0f1318", "#171c23", "#d5dbe3", "#7d8794"
 AMBER, RED, GREEN, BLUE = "#f5a524", "#e5484d", "#30a46c", "#4cc2ff"
 LOCKED_BG = "#1b2129"
 SRC_TEXT = {P.SRC_GAME: ("game", BLUE), P.SRC_MEASURED: ("measured", GREEN), P.SRC_PRACTICE: ("practice", GREEN),
-            P.SRC_REFERENCE: ("reference runs", GREEN), P.SRC_LAP104: ("104% pace", BLUE),
+            P.SRC_REFERENCE: ("stint data", GREEN), P.SRC_LAP104: ("104% pace", BLUE),
             P.SRC_CAR: ("car data", BLUE),
             P.SRC_YOU: ("you", FG), P.SRC_IMPORT: ("imported", FG), P.SRC_DEFAULT: ("", DIM)}
 AUTO_KEYS = {"duration_s", "tank_l", "pit_loss_s", "refuel_lps", "tyre_s", "driver_s", "fuel_per_lap",
@@ -630,7 +630,7 @@ class SettingsPanel:
 # ====================================================================== race setup tab
 
 class RaceSetupTab(QtWidgets.QWidget):
-    def __init__(self, hub: PlannerHub, excel_box: QtWidgets.QWidget = None):
+    def __init__(self, hub: PlannerHub, excel_box: QtWidgets.QWidget = None, stint_box: QtWidgets.QWidget = None):
         super().__init__()
         self.hub = hub
         self.panel = SettingsPanel(hub)
@@ -693,6 +693,8 @@ class RaceSetupTab(QtWidgets.QWidget):
         for k in ("notes", "duration_s", "fair_share", "tank_l", "pace_alert_s", "start_lap_s"):
             self.panel.add(form, k)
         col1.addWidget(box)
+        if stint_box is not None:
+            col1.addWidget(stint_box)
         box = QtWidgets.QGroupBox("Drivers (the stint plan's driver list)")
         v = QtWidgets.QVBoxLayout(box)
         self.drivers = QtWidgets.QListWidget()

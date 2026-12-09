@@ -88,12 +88,16 @@ def run_stats(summary: dict, run: int, effect=0.03, correct=True, slow_pct=3.0) 
     }
 
 
+TREND_MIN_LAPS = 5
+
+
 def reference_figures(runs: List[Tuple[dict, dict]], effect=0.03, slow_pct=3.0) -> dict:
     """Race setup figures from the runs tagged as race reference: [(summary, run_stats)].
 
     start_lap_s is the fresh-tyre lap at the runs' fuel loads: the raw average less the raw lap time
     trend times the average lap of the run it came from; deg per compound is the raw trend (tyres
-    and fuel burn together, which is what a race stint does).
+    and fuel burn together, which is what a race stint does). A trend needs TREND_MIN_LAPS clean laps:
+    over fewer it is noise, so those runs give their plain average.
     """
     fuel = [r["fuel_per_lap"] for _s, r in runs if r["fuel_per_lap"]]
     ve = [r["ve_per_lap"] for _s, r in runs if r["ve_per_lap"]]
@@ -101,10 +105,11 @@ def reference_figures(runs: List[Tuple[dict, dict]], effect=0.03, slow_pct=3.0) 
     for _s, r in runs:
         if r["avg"] is None:
             continue
-        trend = r["trend"] or 0.0
+        long_run = r["clean"] >= TREND_MIN_LAPS
+        trend = (r["trend"] or 0.0) if long_run else 0.0
         mean_x = sum(r["xs"]) / len(r["xs"]) if r["xs"] else 0.0
         starts.append(r["avg"] - trend * mean_x)
-        if r["trend"] is not None and r["compound"]:
+        if long_run and r["trend"] is not None and r["compound"]:
             by_comp.setdefault(r["compound"], []).append(r["trend"])
     names = sorted({f"{s['track']} {s['type']} {s['start'][:10]} run {r['run']}" for s, r in runs})
     return {

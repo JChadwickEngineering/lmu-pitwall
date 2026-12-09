@@ -13,6 +13,7 @@ remembered for that car (tanks.json in the tool's folder).
 import json
 import os
 import re
+import time
 from typing import Dict, List, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -144,3 +145,54 @@ def tank(root, car: str, klass: str) -> Optional[float]:
     """The car's tank in litres: learned for this car, else the class's figure from LMU, else None."""
     learned = learned_tanks(root).get(car) if car else None
     return learned or CLASS_TANK.get(class_name(klass))
+
+
+# ---------------------------------------------------------------------- car models
+# LMU's telemetry names the car by its entry ("Garage 59 2026 #10:WEC"); its results XML gives the model
+# of each entry (VehName -> CarType), which is matched to the spreadsheet's car names.
+_models: Dict[str, tuple] = {}
+_NOISE = {"lmgt3", "gt3", "lmh", "lmdh", "lmp2", "lmp3", "p3", "r", "the"}
+
+
+def entry_models(results_dir) -> Dict[str, str]:
+    """{entry name: LMU model} from every results XML in the folder (re-read when the folder changes;
+    the folder is looked at no more than every few seconds)."""
+    hit = _models.get(results_dir)
+    if hit and time.time() - hit[2] < 5.0:
+        return hit[1]
+    try:
+        files = sorted(f for f in os.listdir(results_dir) if f.lower().endswith(".xml"))
+        stamp = (len(files), max((os.path.getmtime(os.path.join(results_dir, f)) for f in files), default=0))
+    except OSError:
+        return {}
+    if hit and hit[0] == stamp:
+        _models[results_dir] = (stamp, hit[1], time.time())
+        return hit[1]
+    out = {}
+    pair = re.compile(r"<VehName>([^<]*)</VehName>.*?<CarType>([^<]*)</CarType>", re.S)
+    for f in files:
+        try:
+            with open(os.path.join(results_dir, f), encoding="utf-8", errors="replace") as fh:
+                for veh, car in pair.findall(fh.read()):
+                    out[veh.strip()] = car.strip()
+        except OSError:
+            continue
+    _models[results_dir] = (stamp, out, time.time())
+    return out
+
+
+def _tokens(name):
+    return {t for t in re.split(r"[^a-z0-9]+", name.lower()) if t and t not in _NOISE}
+
+
+def sheet_car(model: str, klass: str) -> str:
+    """The spreadsheet's car for an LMU model in this class (most shared words), or "" if none share one."""
+    if not model:
+        return ""
+    want = _tokens(model)
+    best, score = "", 0
+    for c in cars(class_name(klass)):
+        s = len(want & _tokens(c))
+        if s > score:
+            best, score = c, s
+    return best

@@ -27,6 +27,7 @@ import channels
 import live_timing as LT
 import lmu_files
 import planner as P
+import race_data as RD
 import results_xml as RX
 import session_analysis as SA
 import sources
@@ -191,7 +192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.weather_tab = WeatherTab()
         self.live_ws.addTab(self.weather_tab, "Weather")
         self.plan_ws = QtWidgets.QTabWidget()
-        self.race_tab = RaceSetupTab(self.hub, self._build_excel_box())
+        self.race_tab = RaceSetupTab(self.hub, self._build_excel_box(), self._build_stint_box())
         self.plan_tab = StintPlanTab(self.hub)
         self.setup_tab = CarSetupTab(self.hub)
         self.plan_ws.addTab(self.race_tab, "Race setup")
@@ -207,6 +208,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ws.currentChanged.connect(lambda _i: self._live_flag())
         st = self.an_ws.st
         st.tags_changed.connect(lambda: self._send_reference(True, auto=True))
+        st.tags_changed.connect(self._sd_fill)
+        st.entries_changed.connect(self._sd_fill)
+        self.hub.changed.connect(self._sd_fill)
+        self._sd_fill()
         st.entries_changed.connect(self._session_setups)
         self.hub.changed.connect(self._session_setups)
         box = QtWidgets.QWidget()
@@ -1103,16 +1108,148 @@ class MainWindow(QtWidgets.QMainWindow):
         self.s["lmu_dir"] = d
         self.lib.lmu_dir = d
 
+    # ------------------------------------------------------------------ stint data for Race setup
+    def _build_stint_box(self):
+        """Stint data: a session at the plan's layout, in its class and car, whose runs fill the start
+        lap, fuel, VE and tyre trend (the 104% lap time stays as the fallback)."""
+        box = QtWidgets.QGroupBox("Stint data")
+        box.setToolTip("Runs from a session at this track layout, in this class and car, fill the start average "
+                       "lap, fuel and VE use and the tyre trend. They take priority over the 104% lap time and "
+                       "practice laps; values you type are kept. Clear goes back to the 104% lap time.\n"
+                       "The car is matched through LMU's results files; sessions whose car cannot be told are "
+                       "listed with '(car not known)'.")
+        lay = QtWidgets.QVBoxLayout(box)
+        row = QtWidgets.QHBoxLayout()
+        self.sd_combo = QtWidgets.QComboBox()
+        self.sd_combo.setMinimumWidth(200)
+        self.sd_combo.view().setMinimumWidth(480)       # the list shows whole session names
+        row.addWidget(self.sd_combo, 1)
+        b = QtWidgets.QPushButton("Use")
+        b.setToolTip("Use this session's runs (those with three or more clean laps) as stint data")
+        b.clicked.connect(self._use_stint)
+        row.addWidget(b)
+        b = QtWidgets.QPushButton("Clear")
+        b.setToolTip("Stop using stint data at this layout and class: back to the 104% lap time")
+        b.clicked.connect(self._clear_stint)
+        row.addWidget(b)
+        lay.addLayout(row)
+        self.sd_status = QtWidgets.QLabel("")
+        self.sd_status.setWordWrap(True)
+        self.sd_status.setStyleSheet("color:#8b95a1;")
+        lay.addWidget(self.sd_status)
+        self._sd_key = None
+        return box
+
+    def _sd_match(self, e):
+        """How a session fits the plan: None (other layout, class or car), "car" (same car) or "unknown"."""
+        plan, m = self.hub.plan, e.main
+        if not (plan.track or plan.layout):
+            return None
+        lay = RD.layout_for(m.get("layout") or "") or RD.layout_for(m["track"])
+        if not RD.same_layout(plan.track, plan.layout, m["track"], lay):
+            return None
+        if plan.klass and RD.class_name(m.get("klass", "")) != RD.class_name(plan.klass):
+            return None
+        if not plan.car or m.get("car") == plan.car:
+            return "car"
+        model = RD.entry_models(RX.folder_from_telemetry(self.s.get("lmu_dir"))).get(m.get("car", ""), "")
+        car = RD.sheet_car(model, m.get("klass", ""))
+        if not car:
+            return "unknown"
+        return "car" if car == plan.car else None
+
+    def _sd_fill(self):
+        if not hasattr(self, "an_ws"):
+            return
+        plan = self.hub.plan
+        refs = {e.id: tuple(self.lib.tags.get(e.id, {}).get("ref_runs", [])) for e in self.lib.entries}
+        key = (plan.path, plan.track, plan.layout, plan.klass, plan.car, len(self.lib.entries), str(sorted(refs.items())))
+        if key == self._sd_key:
+            return
+        moved = self._sd_key is not None and self._sd_key[:5] != key[:5]
+        self._sd_key = key
+        keep = self.sd_combo.currentData()
+        self.sd_combo.clear()
+        rows = []
+        for e in self.lib.entries:
+            fit = self._sd_match(e) if any(x["time"] for x in e.main["laps"]) else None
+            if fit:
+                rows.append((fit != "car", e.main["start"], e, fit))
+        rows.sort(key=lambda r: (r[0], [-ord(c) for c in r[1]]))
+        for _u, _t, e, fit in rows:
+            m = e.main
+            laps = sum(1 for x in m["laps"] if x["time"])
+            text = (f"{m['start'][:10]}  {m.get('type_name', m['type'])}  {m.get('car', '')}  "
+                    f"{len(m['runs'])} runs, {laps} laps" + ("  (car not known)" if fit == "unknown" else "")
+                    + ("  [in use]" if refs.get(e.id) else ""))
+            self.sd_combo.addItem(text, e.id)
+        if not rows:
+            self.sd_combo.addItem("No sessions at this layout in this class and car" if (plan.track or plan.layout)
+                                  else "Pick a track layout first", None)
+        i = self.sd_combo.findData(keep)
+        self.sd_combo.setCurrentIndex(max(i, 0))
+        if moved:
+            self._send_reference(True, auto=True)      # another layout, class or car: its own stint data
+        self.sd_status.setText(self._sd_text())
+
+    def _sd_text(self):
+        plan = self.hub.plan
+        line = self._send_reference(False, note=False) if (plan.track or plan.layout) else ""
+        lap = RD.lap_104(plan.layout or RD.layout_for(plan.track), plan.klass)
+        return (line + "\n" if line else "") + (f"Fallback: 104% lap time {P.fmt_lap(lap)}." if lap else
+                                                "No 104% lap time for this layout and class.")
+
+    def _use_stint(self):
+        eid = self.sd_combo.currentData()
+        e = self.lib.entry(eid) if eid else None
+        if e is None:
+            return
+        st = self.an_ws.st
+        eff = st.effect(e.main.get("klass"))
+        stats = [SA.run_stats(e.main, r["run"], eff, False, st.s["an_slow_pct"]) for r in e.main["runs"]]
+        use = [r["run"] for r in stats if r["clean"] >= 3] or [r["run"] for r in stats if r["clean"]]
+        for run in use:
+            self.lib.set_reference(e.id, run, True)
+        st.tags_changed.emit()
+
+    def _clear_stint(self):
+        for e, run in self.lib.reference_runs():
+            if self._sd_match(e) is not None:
+                self.lib.set_reference(e.id, run, False)
+        self.an_ws.st.tags_changed.emit()
+
+    def _drop_reference(self, keys=("fuel_per_lap", "ve_per_lap", "start_lap_s"), deg=True):
+        """Stint data no longer covers these: back to the fallback (the 104% lap time, practice laps)."""
+        plan, changed = self.hub.plan, False
+        for k in keys:
+            if plan.sources.get(k) == P.SRC_REFERENCE:
+                plan.reset_source(k)
+                plan.settings[k] = 0.0
+                changed = True
+        if deg:
+            d, src = plan.settings.get("deg") or {}, plan.settings.get("deg_src") or {}
+            for comp in [c for c, s_ in src.items() if s_ == P.SRC_REFERENCE]:
+                d.pop(comp, None)
+                src.pop(comp, None)
+                changed = True
+        if changed:
+            self.hub._offer_lap()
+            self.hub.edited()
+        return changed
+
     def _reference_runs(self, track):
         st = self.an_ws.st
         out = []
-        for e, run in self.lib.reference_runs(track):
+        plan = self.hub.plan
+        for e, run in self.lib.reference_runs(None if (plan.track or plan.layout) else track):
+            if (plan.track or plan.layout) and self._sd_match(e) is None:
+                continue
             rs = SA.run_stats(e.main, run, st.effect(e.main.get("klass")), False, st.s["an_slow_pct"])
             if rs["laps"]:
                 out.append((e.main, rs))
         return out
 
-    def _send_reference(self, push, auto=False):
+    def _send_reference(self, push, auto=False, note=True):
         """Race reference runs at the plan's track into Race setup. Returns a line saying what was (or would be) sent."""
         plan = self.hub.plan
         cur = self.an_ws.st.current
@@ -1121,7 +1258,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return "Tag runs as race reference in Sessions; they fill Race setup for a plan at that track."
         runs = self._reference_runs(track)
         if not runs:
-            return f"No race reference runs at {track} yet: tick Race reference on a run in Sessions."
+            if push and (plan.track or plan.layout):
+                self._drop_reference()
+            return f"No stint data at {track} for this class and car: pick a session in Race setup, or tick Ref on runs in Sessions."
         figs = SA.reference_figures(runs)
         if auto and not plan.track:
             push = False
@@ -1131,6 +1270,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 v = figs[key]
                 if v:
                     changed |= plan.offer(key, round(v, 3), P.SRC_REFERENCE)
+                else:
+                    changed |= self._drop_reference((key,), deg=False)
             for comp, d in figs["deg"].items():
                 changed |= plan.offer_deg(comp, d, P.SRC_REFERENCE)
             if changed:
@@ -1146,6 +1287,8 @@ class MainWindow(QtWidgets.QMainWindow):
             parts.append(f"{comp} trend {d:+.3f} s/lap")
         verb = "sent to the race plan" if push else ("go to the race plan" if plan.track else
                                                      "go to the race plan once it has a track")
+        if not note:
+            return "In use: " + " ".join(parts) + ". Values you typed are kept."
         return " ".join(parts) + f" ({verb}; values you typed are kept)."
 
     def _session_setups(self):
