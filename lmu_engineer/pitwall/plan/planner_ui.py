@@ -14,9 +14,9 @@ from typing import Dict, Optional
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-import planner as P
-import planner_xlsx as X
-import race_data as RD
+from pitwall.plan import planner as P
+from pitwall.plan import planner_xlsx as X
+from pitwall.plan import race_data as RD
 
 BG, PANEL, FG, DIM = "#0f1318", "#171c23", "#d5dbe3", "#7d8794"
 AMBER, RED, GREEN, BLUE = "#f5a524", "#e5484d", "#30a46c", "#4cc2ff"
@@ -134,6 +134,38 @@ class PlannerHub(QtCore.QObject):
             self.plan.save()
         except Exception as e:
             self.message.emit(f"Autosave failed: {e}")
+
+    def rename(self, name):
+        """Rename the open race file (and its exported workbook). Returns the new path; raises ValueError
+        with the reason when the name cannot be used."""
+        name = (name or "").strip()
+        if name.lower().endswith(".json"):
+            name = name[:-5]
+        safe = "".join(ch if (ch.isalnum() or ch in " -_.()&+,") else "_" for ch in name).strip(" .")
+        if not safe:
+            raise ValueError("A race file needs a name.")
+        if self.headless:
+            raise ValueError("Race files are not saved in this run.")
+        self.plan.dirty = True
+        self._autosave()                         # a plan never saved yet gets its file first
+        old = self.plan.path
+        new = os.path.join(self.races_dir, safe + ".json")
+        if os.path.abspath(new) == os.path.abspath(old):
+            return old
+        if os.path.exists(new) and not os.path.samefile(new, old):     # (same file: only the case changes)
+            raise ValueError(f"There is already a race file called {safe}.")
+        os.replace(old, new)
+        self.plan.path = new
+        note = ""
+        old_x, new_x = os.path.splitext(old)[0] + ".xlsx", os.path.splitext(new)[0] + ".xlsx"
+        if os.path.exists(old_x) and (not os.path.exists(new_x) or os.path.samefile(old_x, new_x)):
+            try:
+                os.replace(old_x, new_x)
+            except OSError:
+                note = " (its workbook is open elsewhere, so it keeps its old name)"
+        self.message.emit(f"Renamed {os.path.basename(old)} to {os.path.basename(new)}{note}")
+        self.changed.emit()
+        return new
 
     def open(self, path):
         self._autosave()
@@ -651,6 +683,7 @@ class RaceSetupTab(QtWidgets.QWidget):
         self.file_combo.activated.connect(self._pick_file)
         top.addWidget(self.file_combo)
         for text, fn, tip in (("New race", self._new, "Start a new race file, seeded from the last race at this track and car"),
+                              ("Rename", self._rename, "Give the open race file a name of your own"),
                               ("Import .xlsx", self._import, "Read a filled stint planner workbook into a new race file"),
                               ("Export .xlsx", self._export, "Fill a copy of the planner template with this race"),
                               ("Open folder", self._folder, "Show the race files")):
@@ -854,6 +887,16 @@ class RaceSetupTab(QtWidgets.QWidget):
 
     def _new(self):
         self.hub.new_race()
+
+    def _rename(self):
+        p = self.hub.plan
+        cur = os.path.splitext(os.path.basename(p.path))[0] if p.path else (p.get("race_name") or "")
+        name, ok = QtWidgets.QInputDialog.getText(self, "Rename race file", "Race file name:", text=cur)
+        if ok:
+            try:
+                self.hub.rename(name)
+            except (ValueError, OSError) as e:
+                QtWidgets.QMessageBox.warning(self, "Rename race file", str(e))
 
     def _import(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Import stint planner", os.path.expanduser("~"),

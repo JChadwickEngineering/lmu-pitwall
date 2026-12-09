@@ -1,19 +1,23 @@
 """Checks for the Analysis workspace without the game: a synthetic LMU telemetry file (DuckDB, same
 layout as the game's), the run statistics and race reference figures, the library matching an LMU file
 to the tool's own recording, and the race summary. Run with: python test_analysis.py"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
 import json
 import math
-import os
 import tempfile
 from types import SimpleNamespace
 
 import numpy as np
 
-import lmu_files
-import recorder
-import session_analysis as SA
-import track_geometry as TG
-from library import Library, _parse_utc
+from pitwall.analysis import lmu_files
+from pitwall.game import recorder
+from pitwall.analysis import session_analysis as SA
+from pitwall.analysis import track_geometry as TG
+from pitwall.analysis.library import Library, _parse_utc
 
 TRACK, L = "Test Track", 1000.0
 START = "2026-12-01T10_00_00Z"            # file name time; ET 100 s is this wall time

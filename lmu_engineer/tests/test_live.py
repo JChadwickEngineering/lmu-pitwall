@@ -1,8 +1,13 @@
 """Checks for live timing and race control (live_timing.py) on hand-made snapshots, and a run of the simulated
 race through both. Run with: python test_live.py"""
-import live_timing as LT
-import sources
-from sources import Car, Session, Snapshot
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
+from pitwall.live import live_timing as LT
+from pitwall.game import sources
+from pitwall.game.sources import Car, Session, Snapshot
 
 L = 3000.0
 
@@ -97,8 +102,8 @@ def check_results_xml():
     """A hand-made results file: parsing, stints split at refuels, run-based rates and the stint fallback."""
     import os
     import tempfile
-    import analysis
-    import results_xml as RX
+    from pitwall.live import pit_analysis as analysis
+    from pitwall.analysis import results_xml as RX
     laps, fuel, ve = [], 0.90, 0.95
     for n in range(1, 25):
         pit = n == 12
@@ -156,7 +161,7 @@ def check_weather():
 
 
 def check_ve_scale():
-    import channels
+    from pitwall.game import channels
     channels.reset_scales()
     assert abs(channels.ve_percent(0.42) - 42.0) < 1e-9          # a fraction until shown otherwise
     assert channels.ve_percent(55.0) == 55.0
@@ -205,7 +210,7 @@ def check_mock():
 def check_orientation():
     """The track model finds which way world z points from mPathLateral, and the mirror image of it."""
     import tempfile
-    import track
+    from pitwall.live import track
     for flip in (1, -1):
         m = sources.MockSource(seed=3)
         tm = track.TrackModel(tempfile.mkdtemp())

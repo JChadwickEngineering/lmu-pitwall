@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from statistics import median
 from typing import Dict, List, Optional
 
-from sources import class_name
+from pitwall.game.sources import class_name
 
 DEFAULT_DIR = r"D:\Steam\steamapps\common\Le Mans Ultimate\UserData\Log\Results"
 SESSION_TAGS = {"Race": "R", "Qualify": "Q", "Practice1": "P", "Practice2": "P", "Practice3": "P",

@@ -17,7 +17,7 @@ import sqlite3
 import time
 from typing import Dict, List, Optional
 
-import channels
+from pitwall.game import channels
 
 FIELD_HZ = 1.0
 OWN_HZ = 10.0

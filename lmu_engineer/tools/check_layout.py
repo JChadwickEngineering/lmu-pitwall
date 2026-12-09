@@ -8,15 +8,18 @@ Run after each game update:
 
 Needs Visual Studio Build Tools (C++). The headers are read in place, never copied.
 """
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
 import argparse
 import ctypes
 import glob
-import os
 import subprocess
-import sys
 import tempfile
 
-import lmu_structs as ls
+from pitwall.game import lmu_structs as ls
 
 C_NAMES = {
     ls.Vec3: "TelemVect3", ls.TelemWheel: "TelemWheelV01", ls.TelemInfo: "TelemInfoV01",

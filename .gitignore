@@ -1,7 +1,18 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.pyc
+
+# what the app writes and learns
+lmu_engineer/userdata/
+
+# the built app and its build folders
+lmu_engineer/*.exe
+lmu_engineer/packaging/build/
+lmu_engineer/packaging/dist/
+
+# the same data if it is found beside app.py (moved into userdata/ when the app starts)
 lmu_engineer/settings.json
+lmu_engineer/tanks.json
 lmu_engineer/logs/
 lmu_engineer/captures/
 lmu_engineer/refs/
@@ -10,7 +21,5 @@ lmu_engineer/shots_dead/
 lmu_engineer/races/
 lmu_engineer/setups/
 lmu_engineer/sessions/
-lmu_engineer/PitWall.exe
 lmu_engineer/build/
 lmu_engineer/dist/
-lmu_engineer/tanks.json

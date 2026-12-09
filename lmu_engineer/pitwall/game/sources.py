@@ -18,8 +18,8 @@ from typing import Callable, Dict, List, Optional
 
 import numpy as np
 
-import channels
-import lmu_structs as ls
+from pitwall.game import channels
+from pitwall.game import lmu_structs as ls
 
 
 @dataclass

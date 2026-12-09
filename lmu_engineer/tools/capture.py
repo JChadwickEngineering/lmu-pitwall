@@ -6,22 +6,26 @@ lapping, for ten minutes or so:
     python capture.py                   10 minutes, all cars
     python capture.py --minutes 20 --car "DKR"   also log one car in detail at 10 Hz
 
-Writes captures/<time>/report.txt (read this first), summary.json, and optionally
+Writes userdata/captures/<time>/report.txt (read this first), summary.json, and optionally
 car.csv. For each car it reports which telemetry fields are live (change while the car
 is running), stuck at zero, or constant, and the update rate of scoring and telemetry.
 """
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
 import argparse
 import csv
 import ctypes
 import json
-import os
 import time
 from collections import defaultdict
 
-import lmu_structs as ls
-from sources import LmuReader, _s, car_number, class_name, team_name
+from pitwall.game import lmu_structs as ls
+from pitwall.game.sources import LmuReader, _s, car_number, class_name, team_name
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from pitwall import paths
 
 
 def numeric_fields(struct, prefix=""):
@@ -80,7 +84,7 @@ def main():
     ap.add_argument("--minutes", type=float, default=10.0)
     ap.add_argument("--car", default="", help="text in the vehicle or driver name to log in detail")
     args = ap.parse_args()
-    out = os.path.join(HERE, "captures", time.strftime("%Y%m%d_%H%M%S"))
+    out = os.path.join(paths.USER, "captures", time.strftime("%Y%m%d_%H%M%S"))
     os.makedirs(out, exist_ok=True)
     rd = LmuReader()
     print("Waiting for LMU_Data ...")

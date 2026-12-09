@@ -1,11 +1,15 @@
 """Checks for the stint planner: arithmetic, the replan suggestion, stop measurements, and the
 workbook export and import. Run with: python test_planner.py"""
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
 import tempfile
 from types import SimpleNamespace
 
-import planner as P
-import planner_xlsx as X
+from pitwall.plan import planner as P
+from pitwall.plan import planner_xlsx as X
 
 
 def base_plan(n=10, laps=13.0):

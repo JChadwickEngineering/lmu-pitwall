@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
-from sources import Car, Own, Snapshot
+from pitwall.game.sources import Car, Own, Snapshot
 
 
 def _clean_median(times):

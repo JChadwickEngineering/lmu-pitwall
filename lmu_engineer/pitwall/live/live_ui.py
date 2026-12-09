@@ -5,7 +5,7 @@ from typing import Callable, Optional
 
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-import live_timing as LT
+from pitwall.live import live_timing as LT
 
 BG, PANEL, FG, DIM = "#0b0e12", "#171c23", "#e8edf2", "#7d8794"
 GHOST = "#ffd60a"

@@ -17,8 +17,8 @@ import shutil
 from collections import OrderedDict
 from typing import Dict, List, Optional
 
-import lmu_files
-import recorder
+from pitwall.analysis import lmu_files
+from pitwall.game import recorder
 
 
 def _parse_utc(s):

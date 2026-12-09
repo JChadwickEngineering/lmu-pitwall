@@ -1,8 +1,12 @@
 """Headless validation of the pit window prediction against the simulated race."""
-import statistics
+import os
 import sys
-import analysis
-import sources
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
+
+import statistics
+from pitwall.live import pit_analysis as analysis
+from pitwall.game import sources
 
 STEP = 0.2
 

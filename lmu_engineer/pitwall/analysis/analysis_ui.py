@@ -16,16 +16,17 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
-import channels
-import lmu_files
-import live_timing as LT
-import recorder
-import results_xml as RX
-import session_analysis as SA
-import track_geometry as TG
-from library import Entry, Library, norm_track
-import planner_xlsx as X
-from planner_ui import AMBER, BLUE, DIM, FG, GREEN, RED, SetupSheet, _item
+from pitwall import paths
+from pitwall.game import channels
+from pitwall.analysis import lmu_files
+from pitwall.live import live_timing as LT
+from pitwall.game import recorder
+from pitwall.analysis import results_xml as RX
+from pitwall.analysis import session_analysis as SA
+from pitwall.analysis import track_geometry as TG
+from pitwall.analysis.library import Entry, Library, norm_track
+from pitwall.plan import planner_xlsx as X
+from pitwall.plan.planner_ui import AMBER, BLUE, DIM, FG, GREEN, RED, SetupSheet, _item
 
 LAP_COLOURS = ["#e5484d", "#4cc2ff", "#30a46c", "#ffd60a", "#c77dff", "#f76b15"]   # 1 red, 2 blue, 3 green
 PURPLE = "#b45cff"            # session best, as on timing screens
@@ -193,7 +194,7 @@ def circuit_info(main: dict) -> Optional[dict]:
     global _CIRCUITS
     if _CIRCUITS is None:
         try:
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "circuits.json"), encoding="utf-8") as f:
+            with open(paths.resource("circuits.json"), encoding="utf-8") as f:
                 _CIRCUITS = json.load(f).get("circuits", [])
         except Exception:
             _CIRCUITS = []

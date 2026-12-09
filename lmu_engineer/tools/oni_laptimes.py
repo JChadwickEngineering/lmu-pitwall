@@ -1,10 +1,10 @@
-"""Refresh laptimes_104.json from Ohne Speed's LMU laptimes spreadsheet (published Google Sheet).
+"""Refresh resources/laptimes_104.json from Ohne Speed's LMU laptimes spreadsheet (published Google Sheet).
 
 Takes, for every circuit layout and class, the 104% lap time from the Laptimes tab (the sheet's
 "midpack race pace"), and the car list per class from the circuit tabs. Race setup offers the 104%
 time as the start average lap and the cars in its Car dropdown.
 
-Run when the sheet is updated (a new LMU patch):  ..\\.venv\\Scripts\\python.exe oni_laptimes.py
+Run when the sheet is updated (a new LMU patch):  ..\\.venv\\Scripts\\python.exe tools\\oni_laptimes.py
 """
 import csv
 import io
@@ -18,8 +18,7 @@ import urllib.request
 SHEET = ("https://docs.google.com/spreadsheets/d/e/2PACX-1vTN03UvJDm99byA6vQPZHKOCYVvfxLu1zkJAzdaKyROykzEKY2-"
          "Xl1rl1q5znZEf36m88dxMKsY2eaO")
 LAPTIMES_GID = "1766901750"
-HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "laptimes_104.json")
+OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "resources", "laptimes_104.json")
 # the sheet's class codes -> the class names the planner shows
 CLASSES = {"LMH": "Hypercar", "LMP2wec": "LMP2", "LMP2elms": "LMP2 (ELMS)", "LMP3": "LMP3",
            "LMGT3": "LMGT3", "GTE": "GTE"}

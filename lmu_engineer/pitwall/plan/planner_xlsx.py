@@ -11,10 +11,10 @@ from typing import Dict, List
 
 import openpyxl
 
-from planner import Lap, Plan, Stint, SRC_IMPORT
+from pitwall import paths
+from pitwall.plan.planner import Lap, Plan, Stint, SRC_IMPORT
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-TEMPLATE = os.path.join(HERE, "templates", "LMU_Stint_Planner_Template.xlsx")
+TEMPLATE = paths.resource("templates", "LMU_Stint_Planner_Template.xlsx")
 
 STINT_ROW0, STINT_ROWS = 19, 10          # Stints!19:28
 LAP_ROW0, LAP_ROWS = 19, 260             # Laptimes!19:278

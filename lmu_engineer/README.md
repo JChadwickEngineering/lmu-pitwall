@@ -1,4 +1,4 @@
-# LMU PitWall
+# Virtual Pit Wall
 
 Engineer-side pit wall and analysis tool for Le Mans Ultimate. Runs on the engineer's PC next to LMU (second
 monitor), reading LMU's native `LMU_Data` shared memory. No plugin and no relay from the driver's PC.
@@ -15,7 +15,26 @@ that. Recording carries on in the background whichever workspace is shown; the t
 ## Setup
 1. `pip install -r requirements.txt` (Python 3.10+, Windows)
 2. Start LMU and join the session (as engineer or driver).
-3. `python app.py`
+3. `python app.py`, or run `Virtual Pit Wall.exe` (built with `packaginguild_exe.ps1`).
+
+## Folders
+- `app.py`: starts the app.
+- `pitwall/`: the code.
+  - `game/`: reading LMU's shared memory (`sources.py`, `lmu_structs.py`), the channel list and the
+    session recorder.
+  - `live/`: the LIVE workspace: timing, pit stop prediction (`pit_analysis.py`), the ring, track model,
+    track map and the Excel live write.
+  - `plan/`: the PLAN workspace: the planner, its tabs, the workbook export and import, and the lap time
+    and car data for Race setup (`race_data.py`).
+  - `analysis/`: the ANALYSIS workspace: the session library, LMU's telemetry and results files, run
+    figures and track geometry.
+  - `paths.py`: where everything below lives.
+- `resources/`: what the app ships with: `circuits.json`, `laptimes_104.json`, the icon and
+  `templates/LMU_Stint_Planner_Template.xlsx` (bundled inside the .exe).
+- `userdata/`: what the app writes and learns (see Files written). Not in git.
+- `tools/`: `oni_laptimes.py` (refresh the 104% lap times), `make_icon.py`, `capture.py`, `check_layout.py`.
+- `tests/`: `python tests	est_planner.py` and so on, from this folder.
+- `packaging/`: the PyInstaller spec and `build_exe.ps1`.
 
 Simulation, no game needed:
 - `python app.py --mock`: you are the player car with full telemetry.
@@ -23,8 +42,9 @@ Simulation, no game needed:
 - `python app.py --mock --engineer --dead`: remote telemetry zeroed, to see the reduced view.
 - `--shots DIR`: headless, runs the simulation and saves a screenshot of each tab.
 - `--shot-seconds N`: simulated seconds before the shots (default 450).
-- `--sessions DIR`: use `DIR/sessions` for the library and recordings instead of the folder next to
-  `app.py` (keeps test runs out of the real library).
+- `--sessions DIR`: use `DIR/sessions` for the library and recordings instead of `userdata/sessions`
+  (keeps test runs out of the real library). `--shots` runs write their race files and track profiles into
+  a scratch folder, never into `userdata/`.
 - `--no-log`: do not record.
 
 ## Car selection
@@ -97,7 +117,7 @@ The Car box and "Team name contains" sit in the top bar on LIVE only (they do no
   - retired, disqualified, new class best lap, and session phase changes (green, chequered and so on).
 - LMU gives no race control messages as text in its shared memory, so every event is read from timing data.
   Track limits steps are only known for cars with telemetry (your own when driving; as engineer, check with
-  `capture.py` whether the team car's come through).
+  `tools/capture.py` whether the team car's come through).
 - `mSectorFlag` reads 11 for a clear sector and 1 for a yellow (from LMU's own `Sector1/2/3 Flag` recordings in
   its telemetry files); 2 and 3 show briefly at the start and after the chequered flag and are not yellows.
 
@@ -225,6 +245,7 @@ Race reference runs
 
 ## Stint planner (Race setup, Stint plan, Car setup tabs)
 The tool is the planner. Each race is one file, `races/<date>_<track>_<length>.json`, saved on every change.
+Rename (Race setup) gives the open race file a name of your own; its exported workbook follows.
 New race starts from the last race at the same track and car. A different circuit, a practice session after
 a race, or a race that restarts from lap 0 opens a new race file automatically.
 
@@ -264,7 +285,7 @@ Car setup
   measured laps use it.
 
 Excel
-- Export fills a copy of `templates/LMU_Stint_Planner_Template.xlsx` next to the race file, so the workbook
+- Export fills a copy of `resources/templates/LMU_Stint_Planner_Template.xlsx` next to the race file, so the workbook
   works on its own as a fallback. It runs on the button, after every stop and at the flag. The workbook
   holds 10 stints, 260 laps and 4 drivers; anything beyond that is reported and left out.
 - Import reads a filled planner into a new race file.
@@ -273,23 +294,25 @@ Excel
   Excel is busy.
 
 ## Other tools
-- `capture.py --minutes 10 [--car "text"]`: records which shared memory fields are live, constant or always zero, plus update rates, into `captures/<time>/`. Run it in the first online session.
-- `check_layout.py`: builds a C++ probe against the SDK header with MSVC and checks every ctypes size and offset (280 checks, all matching).
-- `test_pit.py`: checks the pit prediction against the simulated race.
-- `test_planner.py`: checks the planner arithmetic, the suggestion, stop measurements and the workbook export and import.
-- `test_live.py`: checks live timing (sectors, bests, deleted laps, gaps), race control events (off track
+- `tools/oni_laptimes.py`: refreshes `resources/laptimes_104.json` from Ohne Speed's lap time sheet.
+- `tools/make_icon.py`: redraws the icon into `resources/`.
+- `tools/capture.py --minutes 10 [--car "text"]`: records which shared memory fields are live, constant or always zero, plus update rates, into `userdata/captures/<time>/`. Run it in the first online session.
+- `tools/check_layout.py`: builds a C++ probe against the SDK header with MSVC and checks every ctypes size and offset (280 checks, all matching).
+- `tests/test_pit.py`: checks the pit prediction against the simulated race.
+- `tests/test_planner.py`: checks the planner arithmetic, the suggestion, stop measurements and the workbook export and import.
+- `tests/test_live.py`: checks live timing (sectors, bests, deleted laps, gaps), race control events (off track
   included), the sector flag values, the VE scale, map orientation from `mPathLateral` (both ways round),
   results file parsing and the rival stint fallback, the weather trend, and runs the simulated race through it.
-- `test_analysis.py`: checks reading an LMU telemetry file (built synthetically), run statistics, race
+- `tests/test_analysis.py`: checks reading an LMU telemetry file (built synthetically), run statistics, race
   reference figures, the tool's recording round trip and the race summary.
 
-## Files written
+## Files written (all in `userdata/`)
 - `sessions/recorded/`: the tool's recording of each session (SQLite: field at 1 Hz, line crossings, own
   laps, and the team car's channels at 10 Hz when you are not the driver).
 - `sessions/kept/`, `sessions/imported/`, `sessions/index/` (one summary per session) and
   `sessions/cache/` (copies of LMU files; the game's own files are never opened).
 - `sessions/tags.json`: Keep, notes and race reference runs.
-- `settings.json` and `tracks.json`: written on close.
+- `settings.json` and `tracks.json`: written on close; `tanks.json`: fuel tanks learned per car.
 - `tracks/`, `refs/` and `captures/`.
 - `races/` (race files and exported workbooks) and `setups/`.
 
@@ -305,7 +328,7 @@ Excel
 - `mLapDist` is negative in the garage. `mLastLapTime` is -1 before the first lap.
 
 ## Still to check in an online session as engineer
-- Which telemetry the engineer client receives for the team car (run `capture.py --car "<team>"`).
+- Which telemetry the engineer client receives for the team car (run `tools/capture.py --car "<team>"`).
 - Whether `playerVehicleIdx` / `mIsPlayer` is set in the engineer slot.
 - The `mVirtualEnergy` scale. LMU's own files hold VE as percent (`.duckdb`) and as a fraction (results XML).
   The tool reads a value over 1 as percent and keeps that scale for the session, so a stint ending under 1 %

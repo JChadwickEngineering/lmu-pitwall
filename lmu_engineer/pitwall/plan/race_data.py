@@ -1,14 +1,14 @@
 """Reference data for Race setup: circuit layouts with their 104% lap time per class, the cars in each
 class and their fuel tank.
 
-Lap times and car names come from laptimes_104.json (written by oni_laptimes.py from Ohne Speed's
+Lap times and car names come from resources/laptimes_104.json (written by tools/oni_laptimes.py from Ohne Speed's
 spreadsheet). The planner keeps LMU's own track name (plan.track) for matching sessions; the layout is
 the spreadsheet's name for it (plan.layout), matched from LMU's name where that is unambiguous.
 
 Fuel tanks: LMU's setup files show them for the classes that fill in litres (the last Fuel Level step:
 LMP2 63 L, LMP2 ELMS 75 L, LMP3 100 L). Hypercar, LMGT3 and GTE fill by Virtual Energy, so no tank shows
 there; the game's own figure is learned when the car is on track, and a figure typed in Race setup is
-remembered for that car (tanks.json in the tool's folder).
+remembered for that car (userdata/tanks.json).
 """
 import json
 import os
@@ -16,8 +16,9 @@ import re
 import time
 from typing import Dict, List, Optional
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(HERE, "laptimes_104.json")
+from pitwall import paths
+
+DATA = paths.resource("laptimes_104.json")
 
 # litres, from the Fuel Level options in LMU's setups (the last step of the range)
 CLASS_TANK = {"LMP2": 63.0, "LMP2 (ELMS)": 75.0, "LMP3": 100.0}
