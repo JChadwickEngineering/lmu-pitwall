@@ -94,6 +94,8 @@ class PlannerHub(QtCore.QObject):
         self.races_dir = os.path.join(root, "races")
         self.setups_dir = os.path.join(root, "setups")
         self.template = X.TEMPLATE
+        self.entry_models = dict             # () -> {entry name: LMU model} (set by the app)
+        self._tank_seen = None               # (entry, litres) last remembered from the game
         self.headless = headless
         self.plan = P.Plan()
         self.setups: Dict[str, dict] = {}
@@ -174,6 +176,8 @@ class PlannerHub(QtCore.QObject):
         self.exported_end = False
         self.events = {}
         self._load_setups()
+        if not self.plan.get("tank_l"):
+            self._offer_tank()                   # it may have been learned since this file was saved
         self.recompute(force=True)
         self.changed.emit()
 
@@ -336,7 +340,8 @@ class PlannerHub(QtCore.QObject):
 
     def _offer_tank(self, fresh=False):
         """The car's tank. fresh: the car or class was just changed, so the old car's figure is let go."""
-        self._offer("tank_l", RD.tank(self.root, self.plan.car, self.plan.klass), P.SRC_CAR, fresh)
+        p = self.plan
+        self._offer("tank_l", RD.tank(self.root, p.car, p.klass, self.entry_models()), P.SRC_CAR, fresh)
 
     def _offer(self, key, value, source, fresh):
         p = self.plan
@@ -346,9 +351,26 @@ class PlannerHub(QtCore.QObject):
         if value:
             p.offer(key, value, source)
 
-    def learn_tank(self, litres):
+    def learn_tank(self, litres, car=None):
+        """Remember a tank for a car (default the plan's)."""
         if not self.headless:
-            RD.learn_tank(self.root, self.plan.car, litres)
+            RD.learn_tank(self.root, car or self.plan.car, litres)
+
+    def _game_tank(self, me, model, litres):
+        """The game's tank for the car on track: remembered under that car, and used by the plan unless
+        the plan is for a different car."""
+        p, models = self.plan, self.entry_models()
+        driven = RD.car_name(me.vehicle, me.klass, models)
+        if self._tank_seen != (me.vehicle, litres):
+            self._tank_seen = (me.vehicle, litres)
+            self.learn_tank(litres, driven or me.vehicle)
+        if p.car not in ("", model, me.vehicle):
+            if p.klass and me.klass and RD.class_name(p.klass) != RD.class_name(me.klass):
+                return
+            planned = RD.car_name(p.car, me.klass, models)
+            if planned and driven and planned != driven:
+                return
+        p.offer("tank_l", litres, P.SRC_GAME)
 
     # ------------------------------------------------------------------ edits from the tabs
     def edited(self):
@@ -403,8 +425,7 @@ class PlannerHub(QtCore.QObject):
             p.offer("duration_s", float(round(ses.end_et)), P.SRC_GAME)
         tel = own is not None and own.source == "telemetry"
         if tel and own.fuel_cap:
-            if p.offer("tank_l", float(own.fuel_cap), P.SRC_GAME):
-                self.learn_tank(float(own.fuel_cap))
+            self._game_tank(me, model, float(own.fuel_cap))
         lane = tracker.lane_loss(me.klass)
         if lane:
             p.offer("pit_loss_s", round(lane, 1), P.SRC_MEASURED)
@@ -546,6 +567,15 @@ class PlannerHub(QtCore.QObject):
 
 # ====================================================================== setting editors
 
+class _NumberEdit(QtWidgets.QDoubleSpinBox):
+    """A number field whose special value ("unknown") is replaced by typing, wherever the cursor is."""
+
+    def keyPressEvent(self, ev):
+        if self.specialValueText() and self.lineEdit().text() == self.specialValueText() and ev.text().isdigit():
+            self.lineEdit().selectAll()
+        super().keyPressEvent(ev)
+
+
 class SettingsPanel:
     """Builds the editor rows for plan settings and keeps them in step with the plan."""
 
@@ -571,7 +601,7 @@ class SettingsPanel:
             ed.setMaximumWidth(130)
             ed.valueChanged.connect(lambda v, k=key: self._edited_num(k, int(v)))
         else:
-            ed = QtWidgets.QDoubleSpinBox()
+            ed = _NumberEdit()
             ed.setRange(0, 100000)
             ed.setDecimals(3 if key in ("fuel_per_lap", "ve_per_lap", "refuel_lps") else (2 if unit in ("s",) else 1))
             ed.setSingleStep(0.1)
@@ -579,6 +609,8 @@ class SettingsPanel:
             if unit and unit not in ("x",):
                 ed.setSuffix(" " + unit)
             ed.setMaximumWidth(130)
+            if key == "tank_l":
+                ed.setSpecialValueText("unknown")    # 0: no figure for this car yet
             ed.valueChanged.connect(lambda v, k=key: self._edited_num(k, float(v)))
         h.addWidget(ed, 1 if kind == "text" else 0)
         src = QtWidgets.QLabel("")
@@ -622,7 +654,10 @@ class SettingsPanel:
         if v != self.hub.plan.get(key):
             self.hub.plan.set_user(key, v)
             if key == "tank_l":
-                self.hub.learn_tank(v)
+                if v:
+                    self.hub.learn_tank(v)
+                else:                            # cleared: unknown again, so the game may fill it
+                    self.hub.plan.reset_source(key)
             self.hub.edited()
 
     def _reset(self, key):
@@ -649,6 +684,11 @@ class SettingsPanel:
                         ed.setValue(int(v or 0))
                     else:
                         ed.setValue(float(v or 0))
+                if key == "tank_l":
+                    ed.setStyleSheet("" if v else f"color:{AMBER};")
+                    ed.setToolTip("" if v else "No tank figure for this car yet. Drive it in LMU with the app open, "
+                                  "or type the number after the / on the LIVE tab's FUEL gauge.\n"
+                                  "Until then a stint without a VE figure has no fuel limit in the plan.")
                 s = p.sources.get(key, P.SRC_DEFAULT)
                 text, col = SRC_TEXT.get(s, (s, DIM))
                 src.setText(text)

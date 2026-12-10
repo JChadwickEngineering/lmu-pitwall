@@ -105,6 +105,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.s["log"] = bool(self.s["log"] and log_enabled)
         self.headless = headless
         self.hub = PlannerHub(user_dir, headless=headless)
+        self.hub.entry_models = lambda: RD.entry_models(RX.folder_from_telemetry(self.s.get("lmu_dir")))
         self.lib = Library(root, self.s.get("lmu_dir"))
         self.rec = SessionRecorder(self.lib.dirs["recorded"])
         self.rec.enabled = bool(self.s["log"])

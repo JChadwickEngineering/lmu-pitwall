@@ -145,10 +145,16 @@ def learn_tank(root, car: str, litres: float):
     os.replace(tmp, _tanks_path(root))
 
 
-def tank(root, car: str, klass: str) -> Optional[float]:
-    """The car's tank in litres: learned for this car, else the class's figure from LMU, else None."""
-    learned = learned_tanks(root).get(car) if car else None
-    return learned or CLASS_TANK.get(class_name(klass))
+def tank(root, car: str, klass: str, models: Optional[Dict[str, str]] = None) -> Optional[float]:
+    """The car's tank in litres: learned for this car, else the class's figure from LMU, else None.
+    models (entry_models) also finds a tank learned under a team entry before its car was known."""
+    learned = learned_tanks(root) if car else {}
+    if car in learned:
+        return learned[car]
+    for name, litres in learned.items():
+        if models and name not in cars(class_name(klass)) and car_name(name, klass, models) == car:
+            return litres
+    return CLASS_TANK.get(class_name(klass))
 
 
 # ---------------------------------------------------------------------- car models
@@ -183,6 +189,18 @@ def entry_models(results_dir) -> Dict[str, str]:
             continue
     _models[results_dir] = (stamp, out, time.time())
     return out
+
+
+def car_name(name: str, klass: str, models: Dict[str, str]) -> str:
+    """The spreadsheet's car for a car or team entry name ("Garage 59 2026 #10:WEC", with or without
+    the number), or "" while no results file says which car the entry runs."""
+    if name in cars(class_name(klass)):
+        return name
+    model = models.get(name)
+    if model is None and name:               # a plan LMU started holds the entry without its number
+        found = {sheet_car(m, klass) for veh, m in models.items() if veh.split("#")[0].strip() == name}
+        return found.pop() if len(found) == 1 else ""
+    return sheet_car(model or "", klass)
 
 
 def _tokens(name):
