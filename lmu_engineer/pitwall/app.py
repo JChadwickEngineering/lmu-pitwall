@@ -645,6 +645,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board.reset()
             self.rc.reset()
             self.weather.reset()
+            self.tracker.new_session()
+            self.line.reset()
+        if snap.session.before_green:            # driving from the garage to the grid is not a stop
+            self.tracker.new_session()
+            self.line.reset()
         self.tracker.update(snap)
         self.trackm.update(snap)
         if self.tick % 3 == 0:

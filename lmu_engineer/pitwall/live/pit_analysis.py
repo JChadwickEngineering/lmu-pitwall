@@ -65,6 +65,10 @@ class StintTracker:
         self.class_prior: Dict[str, dict] = {}    # per class, from LMU's results files (results_xml.per_lap)
         self.use_fuel = True
 
+    def new_session(self):
+        """A new session at the same track: the cars start again, but the pit lane is the same length."""
+        self.hist.clear()
+
     def reset(self):
         self.hist.clear()
         self.losses.clear()
@@ -115,7 +119,7 @@ class StintTracker:
                     loss = (et - h.entry_et) - frac * ref
                     if 5.0 < loss < 180.0:
                         self.losses.setdefault(c.klass, []).append(loss)
-                        if h.stationary > 1.0 and loss - h.stationary > 3.0:
+                        if loss - h.stationary > 3.0:      # a drive-through is all lane loss
                             self.lane_losses.setdefault(c.klass, []).append(loss - h.stationary)
                 h.stint_start, h.stint_known = c.laps, True
                 h.frac_at_line = None          # refuelled: start burn tracking afresh
@@ -130,7 +134,8 @@ class StintTracker:
         return (p, 0) if p else (None, 0)
 
     def lane_loss(self, klass):
-        """Pit lane loss without the service: median over the field's stops seen this session."""
+        """Pit lane loss without the service: median over the field's stops and drive-throughs seen at
+        this track."""
         v = self.lane_losses.get(klass) or [x for vs in self.lane_losses.values() for x in vs]
         return median(v) if v else None
 
@@ -580,8 +585,9 @@ class LineLogger:
             self.entry_levels = None
             self.stops_at_start = me.n_stops
             self.lap_driver = me.driver
-        elif me.laps < self.laps:                 # session reset
-            self.laps = me.laps
+        elif me.laps < self.laps:                 # session reset: nothing carries over
+            self.reset()
+            return self.update(wall, me, own)
         if self.pending is not None:
             p = self.pending
             if me.last_lap > 0 and me.last_lap != p["last_before"]:

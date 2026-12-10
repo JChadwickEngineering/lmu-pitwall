@@ -132,6 +132,19 @@ class Session:
     grip: int = 0                    # mTrackGripLevel, raw
     wind: float = 0.0                # m/s
 
+    @property
+    def is_race(self):
+        return self.session >= 10
+
+    @property
+    def is_quali(self):
+        return 5 <= self.session <= 8
+
+    @property
+    def before_green(self):
+        """A race that has not started: garage, reconnaissance, grid, formation lap or countdown."""
+        return self.is_race and self.phase < 5
+
 
 @dataclass
 class Snapshot:

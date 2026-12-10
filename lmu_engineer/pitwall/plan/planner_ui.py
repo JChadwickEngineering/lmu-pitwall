@@ -108,6 +108,8 @@ class PlannerHub(QtCore.QObject):
         self.cur_stint = 0
         self.entry = None                    # (et, lap_dist) when my car entered the lane
         self.prev_lane = None
+        self._race_key = None                # (session id, session time) at the last race tick
+        self._on_track = False               # my car has been out on track in this race
         self.exported_end = False
         self.export_note = ""
         self.events = {}                     # lap number -> LapEvent (Excel live-write status)
@@ -394,8 +396,10 @@ class PlannerHub(QtCore.QObject):
     def on_snapshot(self, snap, me, own, lap_rec, tracker, t_ref, line):
         """Called on every data tick with the engineered car (me may be None)."""
         ses = snap.session
-        race = ses.session >= 10
-        self.session_kind = "race" if race else "practice"
+        race = ses.is_race
+        self.session_kind = "race" if race else ("qualifying" if ses.is_quali else "practice")
+        if not race:
+            self._race_key = None
         if me is None:
             return
         model = me.vehicle.split("#")[0].strip() or me.vehicle
@@ -429,7 +433,7 @@ class PlannerHub(QtCore.QObject):
         lane = tracker.lane_loss(me.klass)
         if lane:
             p.offer("pit_loss_s", round(lane, 1), P.SRC_MEASURED)
-        if not race:                                 # practice and qualifying feed the expectations
+        if self.session_kind == "practice":          # feeds the expectations; qualifying pace does not
             f, v = lap_rec.per_lap("fuel_used")[0], lap_rec.per_lap("ve_used")[0]
             if f:
                 p.offer("fuel_per_lap", round(f, 2), P.SRC_PRACTICE)
@@ -441,9 +445,25 @@ class PlannerHub(QtCore.QObject):
         if not race:
             self.prev_lane = me.in_lane
             return
+        lane_now = me.in_lane
+        if self._race_key is None or self._race_key[0] != ses.session or ses.et < self._race_key[1] - 1.0:
+            # a race begins (or the app joined it, or it restarted)
+            self._on_track = False
+            self.stops.reset()
+            self.entry = self.prev_lane = None
+            if not p.laps:
+                self.cur_stint = 0
+        self._race_key = (ses.session, ses.et)
+        if ses.before_green:
+            self._on_track = False
+            self.stops.reset()
+            self.entry = self.prev_lane = None
+        elif not lane_now:
+            self._on_track = True
+        if not self._on_track:
+            return                                   # in the garage or on the way to the grid: not a stop
         # stops of my car: actual figures, tyres, measured stop components
         stop = self.stops.update(ses.et, me, own)
-        lane_now = me.in_lane
         if not lane_now and self.entry is None:
             self.cur_stint = max(self.cur_stint, me.n_stops)     # joined mid-race: the game's stop count
         if self.prev_lane is not None and lane_now and not self.prev_lane:
@@ -1045,8 +1065,10 @@ class RaceSetupTab(QtWidgets.QWidget):
         kind = self.hub.session_kind
         self.session_lbl.setText(
             "Race session: laps go into the lap log and the stint plan follows the car." if kind == "race" else
-            ("Practice or qualifying: laps set the expected fuel, VE and lap time; the lap log waits for the race."
-             if kind == "practice" else "No session yet: the plan can be built offline."))
+            "Practice: laps set the expected fuel, VE and lap time; the lap log waits for the race."
+            if kind == "practice" else
+            "Qualifying: laps are left out of the plan; the lap log waits for the race."
+            if kind == "qualifying" else "No session yet: the plan can be built offline.")
         self.panel.refresh()
         self._loading = True
         try:
