@@ -37,7 +37,7 @@ _CIRCUIT_WORDS = [
     ("le mans", "Circuit de la Sarthe"), ("silverstone", "Silverstone"), ("catalunya", "Barcelona"),
     ("barcelona", "Barcelona"), ("ricard", "Paul Ricard"), ("castellet", "Paul Ricard"),
     ("daytona", "Daytona"), ("laguna", "Laguna Seca"), ("long beach", "Long Beach"),
-    ("road atlanta", "Road Atlanta"),
+    ("road atlanta", "Road Atlanta"), ("indianapolis", "Indianapolis"), ("watkins", "Watkins Glen"),
 ]
 # words that pick a variant layout: (circuit, word in LMU's name, layout)
 _VARIANTS = [("Bahrain", "paddock", "Bahrain (paddock)"), ("Bahrain", "outer", "Bahrain (outer)"),
@@ -49,6 +49,9 @@ _VARIANTS = [("Bahrain", "paddock", "Bahrain (paddock)"), ("Bahrain", "outer", "
              ("Fuji", "classic", "Fuji (classic)"), ("Fuji", "chicane", "Fuji (chicane)")]
 # the layout a circuit's plain name means, where the spreadsheet has no plain entry
 _DEFAULT = {"Bahrain": "Bahrain (wec)", "Silverstone": "Silverstone (GP)", "Fuji": "Fuji (chicane)"}
+
+# LMU circuits the spreadsheet has no lap times for yet: listed, but with no 104% lap time to offer
+_EXTRA_LAYOUTS = ["Indianapolis", "Watkins Glen"]
 
 _cache: Dict[str, dict] = {}
 
@@ -68,7 +71,7 @@ def classes() -> List[str]:
 
 
 def layouts() -> List[str]:
-    return list(data().get("layouts", {}))
+    return sorted(set(data().get("layouts", {})) | set(_EXTRA_LAYOUTS))
 
 
 def cars(klass: str) -> List[str]:
@@ -93,7 +96,7 @@ def layout_for(track: str) -> str:
     """The spreadsheet layout for LMU's track name, or "" when it cannot be told."""
     if not track:
         return ""
-    if track in data().get("layouts", {}):
+    if track in layouts():
         return track
     t = track.lower()
     circuit = next((c for w, c in _CIRCUIT_WORDS if w in t), None)
@@ -103,7 +106,7 @@ def layout_for(track: str) -> str:
         if c == circuit and word in t:
             return lay
     lay = _DEFAULT.get(circuit, circuit)
-    return lay if lay in data().get("layouts", {}) else ""
+    return lay if lay in layouts() else ""
 
 
 def same_layout(track_a: str, layout_a: str, track_b: str, layout_b: str) -> bool:
