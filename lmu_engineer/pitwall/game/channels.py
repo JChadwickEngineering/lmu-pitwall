@@ -119,10 +119,14 @@ def grouped(plots):
     if rest:
         out.append(("Other", rest))
     return out
+# What the game sends of another driver's car and is worth a trace
+ENGINEER_PLOTS = ["speed", "pedals", "gear", "steer", "rpm", "g"]
 DEFAULT_PLOTS = [p[0] for p in PLOTS if p[6]]
 # Plots only LMU's telemetry files can fill (shared memory has no such field): ANALYSIS offers them, LIVE does not
 FILE_ONLY = {"slip", "brake_core", "brake_thick", "tyre_rim", "gap_next"}
-LIVE_PLOTS = [p for p in PLOTS if p[0] not in FILE_ONLY]
+# Values that mostly stand still (settings, levels, counts): a number in the LIVE panel, a trace only in ANALYSIS
+PANEL_ONLY = {"aids", "aids_active", "tc_detail", "fuel", "ve", "hybrid", "bias", "arb", "tl"}
+LIVE_PLOTS = [p for p in PLOTS if p[0] not in FILE_ONLY | PANEL_ONLY]
 LIVE_PLOT_IDS = [p[0] for p in LIVE_PLOTS]
 
 

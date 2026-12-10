@@ -4,7 +4,8 @@ import math
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 BG, PANEL, FG, DIM = "#0b0e12", "#171c23", "#e8edf2", "#7d8794"
-GHOST = "#ffd60a"
+YELLOW = "#ffd60a"          # yellow flags, and your own car
+GHOST = "#ff4fd8"           # the rejoin point: never a flag colour
 
 
 def draw_flags(p, flags, me=None, L=1.0, t_ref=0.0, x=10, y=10):
@@ -14,7 +15,7 @@ def draw_flags(p, flags, me=None, L=1.0, t_ref=0.0, x=10, y=10):
     for i, f in enumerate(flags or []):
         r = QtCore.QRectF(x, y + i * (h + 4), w if f.yellow else 88, h)
         p.setPen(QtGui.QPen(QtGui.QColor("#ffffff" if f.yellow else "#30a46c"), 1.5))
-        p.setBrush(QtGui.QColor(GHOST if f.yellow else "#12402a"))
+        p.setBrush(QtGui.QColor(YELLOW if f.yellow else "#12402a"))
         p.drawRoundedRect(r, 4, 4)
         font.setPointSize(11)
         font.setBold(True)
@@ -131,7 +132,7 @@ class Ring(QtWidgets.QWidget):
             for f in st.get("flags") or []:
                 if f.yellow:
                     a0, a1 = ends[f.sector - 1] / L * 360, ends[f.sector] / L * 360
-                    p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 7, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+                    p.setPen(QtGui.QPen(QtGui.QColor(YELLOW), 7, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
                     p.drawArc(QtCore.QRectF(cx - R, cy - R, 2 * R, 2 * R), int((90 - a1) * 16), int((a1 - a0) * 16))
         # control line
         tick(0, R - 12, R + 12, "#ffffff", 3)
@@ -162,7 +163,7 @@ class Ring(QtWidgets.QWidget):
         # traffic window around the ghost and the +/- marker ticks
         g = rj.ghost_dist
         w_deg = st["window"] / t_ref * 360.0
-        p.setPen(QtGui.QPen(QtGui.QColor(255, 214, 10, 55), 20, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+        p.setPen(QtGui.QPen(QtGui.QColor(255, 79, 216, 60), 20, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
         rect = QtCore.QRectF(cx - R, cy - R, 2 * R, 2 * R)
         gd = g / L * 360.0
         p.drawArc(rect, int((90 - (gd + w_deg)) * 16), int(2 * w_deg * 16))
@@ -373,10 +374,10 @@ class Ring(QtWidgets.QWidget):
         p.setPen(QtGui.QPen(QtGui.QColor("#0b0e12"), 9))
         p.setBrush(QtGui.QColor(ME_COL))
         p.drawEllipse(my_pt, 15, 15)
-        p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 5))
+        p.setPen(QtGui.QPen(QtGui.QColor(YELLOW), 5))
         p.drawEllipse(my_pt, 15, 15)
         text(my_pt, me.short, "#0b0e12", 8, True)
-        text(my_tag, f"{me.short} YOU", "#0b0e12", 13, True, box="#ffffff", fill=GHOST)
+        text(my_tag, f"{me.short} YOU", "#0b0e12", 13, True, box="#ffffff", fill=YELLOW)
         draw_flags(p, st.get("flags"), me, L, t_ref)
 
         # centre: stop loss and the position change

@@ -267,6 +267,40 @@ def test_chosen_car():
     assert go(car(9, "Cat"))[0].id == 9 and not w._choice_lost                 # and back again
 
 
+def test_record_tick():
+    """Only ticked drivers are recorded, through a look at another car and a driver change."""
+    from types import SimpleNamespace as N
+    from pitwall.app import MainWindow as M
+    car = lambda i, d, p=False: N(id=i, driver=d, vehicle=f"V{i}", is_player=p)
+    rec = N(key=None, done=0)
+    rec.is_recording = lambda c, s=None: c.id == rec.key
+    rec.finish = lambda: (setattr(rec, "key", None), setattr(rec, "done", rec.done + 1))
+    w = N(s={}, tel_rec=rec, me=None)
+    w._record_this = lambda c: M._record_this(w, c)
+
+    def look(me, *cars):
+        w.me = me
+        t = M._record_target(w, N(cars=list(cars), session=None, telem=lambda i: f"t{i}"), me, "own")
+        rec.key = t[0].id if t[0] is not None else None
+        return t
+    a, b = car(1, "Ann"), car(2, "Bob")
+    assert look(a, a, b) == (None, None)                 # nobody ticked
+    M._record_ticked(w, True)
+    assert look(a, a, b) == (a, "own") and w.s["record_drivers"] == ["Ann"]
+    assert look(b, a, b) == (a, "t1")                    # looking at Bob: still Ann, never Bob
+    M._record_ticked(w, True)
+    assert look(b, a, b) == (b, "own")                   # both ticked: the one on show
+    M._record_ticked(w, False)
+    assert rec.done == 1 and look(b, a, b) == (None, None) and w.s["record_drivers"] == ["Ann"]
+    look(a, a, b)
+    cy = car(1, "Cy")
+    assert look(cy, cy, b) == (cy, "own")                # driver change
+    M._record_ticked(w, False)
+    assert rec.done == 2 and look(cy, cy, b) == (None, None)
+    me = car(1, "Ann", True)
+    assert look(me, me, b) == (None, None)               # driving it yourself: LMU records that
+
+
 def test_watchdog():
     import tempfile
     from pitwall.watchdog import Watchdog
@@ -361,6 +395,7 @@ def test_placeholders():
     o = S.own_from_telem(fake_telem(), False)            # another driver's car
     assert o.fuel is None and o.fuel_cap == 110.0 and not o.tyre_wear and not o.compound_f and abs(o.ve - 80) < 1e-3
     assert "fuel" not in o.ch and "ve" in o.ch
+    assert "bias" in o.ch and not {"tc", "soc", "water", "oil", "clutch", "ride_FL", "susp_FL"} & set(o.ch)
     for o in (S.own_from_telem(fake_telem()), S.own_from_telem(fake_telem(50.0), False),
               S.own_from_telem(fake_telem(55.0, 0.98), False)):
         assert o.fuel and o.tyre_wear and o.compound_f == "Hard"
@@ -398,6 +433,7 @@ if __name__ == "__main__":
     test_finished_stints()
     test_custom_teams()
     test_chosen_car()
+    test_record_tick()
     test_watchdog()
     test_race_end()
     test_driver_name()

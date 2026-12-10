@@ -59,16 +59,17 @@ def channel_menu(parent, plots, checked, on_toggle):
     """A Channels menu with the plots under headings (Driver inputs, Tyres, Brakes...). Returns the menu and
     {plot id: checkable action}; on_toggle runs when any is ticked or unticked."""
     menu = QtWidgets.QMenu(parent)
+    menu.heads = []                # [(heading, separator or None, [plot ids])]
     actions = {}
     for i, (head, items) in enumerate(channels.grouped(plots)):
-        if i:
-            menu.addSeparator()
+        sep = menu.addSeparator() if i else None
         lab = QtWidgets.QLabel(head.upper())
         lab.setStyleSheet("color:#4cc2ff; font-weight:bold; font-size:8pt; padding:5px 10px 2px 10px;")
         wa = QtWidgets.QWidgetAction(menu)
         wa.setDefaultWidget(lab)
         wa.setEnabled(False)
         menu.addAction(wa)
+        menu.heads.append((wa, sep, [p[0] for p in items]))
         for p in items:
             a = menu.addAction(p[1])
             a.setCheckable(True)

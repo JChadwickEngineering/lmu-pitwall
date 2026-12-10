@@ -321,6 +321,15 @@ class TelemetryWriter:
         if time.monotonic() - self._t_flush > FLUSH_S:
             self._flush()
 
+    def is_recording(self, car, session=None):
+        """Whether this car is the one being recorded (in this session, if given)."""
+        return self.recording and (car.id, car.vehicle) == self._key[2:] and (
+            session is None or (session.track, session.session) == self._key[:2])
+
+    @property
+    def driver(self):
+        return self._drivers[-1] if self._drivers else ""
+
     def _event(self, name, et, v):
         if self._last.get(name) != v:
             self._last[name] = v

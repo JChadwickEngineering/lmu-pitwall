@@ -232,8 +232,11 @@ def placeholder_telem(t) -> bool:
 
 
 # channels that hold a fixed placeholder on another driver's car
-PLACEHOLDERS = ("fuel", "tc", "tc_slip", "tc_cut", "abs", "motor_map", "migration", "bias") + tuple(
-    f"{k}_{w}" for k in ("tyre_w", "tyre_p", "brake_t") for w in channels.WHEELS)
+PLACEHOLDERS = ("fuel", "tc", "tc_slip", "tc_cut", "abs", "motor_map", "migration") + tuple(
+    f"{k}_{w}" for k in ("tyre_w", "tyre_p", "brake_t", "ride") for w in channels.WHEELS)
+# channels that read zero all race on one: not sent, unless something does come through
+UNSENT = ("clutch", "soc", "regen", "motor_torque", "ride_f", "ride_r", "water", "oil", "lift_coast", "arb_f", "arb_r",
+          "steer_torque", "third_f", "third_r") + tuple(f"susp_{w}" for w in channels.WHEELS)
 
 
 def own_from_telem(t, player=True) -> Own:
@@ -243,10 +246,13 @@ def own_from_telem(t, player=True) -> Own:
     if not player and placeholder_telem(t):
         for k in PLACEHOLDERS:
             ch.pop(k, None)
+        for k in UNSENT:
+            if not ch.get(k):
+                ch.pop(k, None)
         return Own(
             et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done
             lap_start_et=t.mLapStartET, pos=(t.mPos.x, t.mPos.z),
-            speed=ch["speed"] / 3.6, ch=ch, fuel_cap=t.mFuelCapacity, ve=ch["ve"], soc=ch["soc"],
+            speed=ch["speed"] / 3.6, ch=ch, fuel_cap=t.mFuelCapacity, ve=ch["ve"], soc=ch.get("soc"),
             tyre_t=[tuple(w.mTemperature[j] - 273.15 for j in range(3)) for w in W] if W[0].mTemperature[1] > 1 else [])
     return Own(
         et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done

@@ -55,11 +55,16 @@ The Car box and "Team name contains" sit in the top bar on LIVE only (they do no
 4. the first car whose team name (the vehicle name before `#`) contains the "Team name contains" text, preferring cars with live telemetry.
 
 ## Telemetry tab
-- Distance traces against the reference lap: delta, speed, throttle/brake, gear, steering, RPM and TC/ABS/motor map.
-- Use the Channels menu to add more plots (tyres, brakes, temperatures, energy and so on).
+- Distance traces against the reference lap: delta, speed, throttle/brake, gear, steering, RPM and g.
+- Use the Channels menu to add more plots (tyres, brakes, temperatures and so on).
 - Reference: the driver's best lap (default), the car's best by any driver, or a reference saved per track/car/class (`refs/`).
 - Side panel: driver, fuel, VE, SoC, tyres and brakes, plus the lap table.
-- Channels with no real data for 15 s are hidden and listed under HIDDEN.
+- Everything the game sends is shown; anything it does not send for the car is left out of the traces, the panel
+  and the Channels menu. For another driver's car that leaves speed, pedals, steering, gear, rpm, g, brake bias,
+  TC working, virtual energy and track limit steps (fuel is estimated).
+- Values that mostly stand still (fuel, VE, battery, brake bias, migration, aids, TC, ABS, anti-roll bars, track limit
+  steps) are numbers in the panel, not traces. ANALYSIS still offers them as traces.
+- Channels with no real data for 15 s are hidden.
   - Measured channels must change to count as live.
   - Settings channels (TC, ABS, map and so on) only need to be non-zero.
 - Corner numbers are drawn on every trace.
@@ -85,7 +90,8 @@ The Car box and "Team name contains" sit in the top bar on LIVE only (they do no
   - Your car is ringed in yellow, team cars in white; numbers show for your class and team cars. Hover over a
     car for the driver, team and place. *Ring: show all classes* applies to the map too.
   - It also shows S/F, S1 and S2, corner numbers on the outside of each bend, pit entry (orange) and exit
-    (green), LAST CALL, and the rejoin point with the traffic window as a yellow stretch of track.
+    (green), LAST CALL, and the rejoin point with the traffic window as a pink stretch of track.
+  - A sector under a yellow flag is painted yellow, on the map and the ring, with the car in trouble ringed on the map.
   - Until most of the lap has been seen the map says how much of the outline it has.
   - Orientation: whether world z points up or down the map depends on the handedness of LMU's world, which no
     field states. The track model works it out from `mPathLateral` (+ is right of travel): a car right of the
@@ -135,10 +141,11 @@ Sessions tab) and only records what LMU leaves out: the field (positions, gaps, 
 the team car. An LMU file and a tool recording of the same session are matched by track and start time
 and shown as one session.
 
-When somebody else drives the engineered car, the tool also records its telemetry as a `.duckdb` in LMU's own
+Tick *Record* beside the Car box to record another driver's car (remembered by driver; it carries on while you
+look at other cars). The tool writes its telemetry as a `.duckdb` in LMU's own
 layout (20 Hz, shown as *recorded live*). It is written out every few seconds to `userdata/sessions/live/`, and
-moved to the telemetry folder when the session ends or the app closes; after a crash, at the next start. REC in
-the top bar shows it is running. Channels the game does not send for another driver's car are left out, and
+moved to the telemetry folder when the session ends or the app closes; after a crash, at the next start. REC and
+the driver's name in the top bar show it is running. Channels the game does not send for another driver's car are left out, and
 fuel is worked out from virtual energy.
 
 - **Sessions**: every session with filters (track, car, type) and its runs.

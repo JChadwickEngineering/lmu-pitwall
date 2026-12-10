@@ -7,10 +7,9 @@ from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from pitwall.live import live_timing as LT
 from pitwall.live.pit_analysis import retired
-from pitwall.live.ring import draw_flags
+from pitwall.live.ring import GHOST, YELLOW, draw_flags
 
 BG, PANEL, FG, DIM = "#0b0e12", "#171c23", "#e8edf2", "#7d8794"
-GHOST = "#ffd60a"
 STATE_COL = {LT.PURPLE: "#c77dff", LT.GREEN: "#3ddc84", LT.NORMAL: FG, LT.OLD: "#6b7580", LT.INVALID: "#ff6b6b"}
 KIND_COL = LT.EVENT_COL
 TRACK_W_M = 14.0                       # the outline drawn at about a real track's width
@@ -144,14 +143,30 @@ class LiveMap(QtWidgets.QWidget):
             for k in range(steps + 1):
                 q, _tv, _sd = at(g - wd + 2 * wd * k / steps)
                 seg.moveTo(q) if k == 0 else seg.lineTo(q)
-            p.setPen(QtGui.QPen(QtGui.QColor(255, 214, 10, 70), band + 10, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+            p.setPen(QtGui.QPen(QtGui.QColor(255, 79, 216, 80), band + 10, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+            p.drawPath(seg)
+        # sectors under a yellow flag, and the car in trouble
+        ends = [0.0] + [d for d, _ in st.get("sectors", [])] + [L]
+        yellows = [f for f in st.get("flags") or [] if f.yellow]
+        for f in yellows:
+            if len(ends) != 4:
+                break                                   # sector lines not learned yet
+            d0, d1 = ends[f.sector - 1], ends[f.sector]
+            seg = QtGui.QPainterPath()
+            steps = max(2, int((d1 - d0) / L * n))
+            for k in range(steps + 1):
+                q, _tv, _sd = at(d0 + (d1 - d0) * k / steps)
+                seg.moveTo(q) if k == 0 else seg.lineTo(q)
+            p.setBrush(QtCore.Qt.NoBrush)
+            p.setPen(QtGui.QPen(QtGui.QColor(YELLOW), band, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap,
+                                QtCore.Qt.RoundJoin))
             p.drawPath(seg)
         # start/finish, sectors, pit entry and exit, last call
         q, tv = cross(0.0, "#ffffff", 3)
         text(normal_pt(q, tv, band / 2 + 22, 1), "S/F", "#ffffff", 8, True)
         for d, lab in st.get("sectors", []):
-            q, tv = cross(d, "#ffd24a", 3)
-            text(normal_pt(q, tv, band / 2 + 20, 1), lab, "#ffd24a", 8, True)
+            q, tv = cross(d, "#4cc2ff", 3)
+            text(normal_pt(q, tv, band / 2 + 20, 1), lab, "#4cc2ff", 8, True)
         if st.get("pit_entry") is not None:
             cross(st["pit_entry"], "#f5a524", 2, 3)
         if st.get("pit_exit") is not None:
@@ -170,6 +185,12 @@ class LiveMap(QtWidgets.QWidget):
             p.setBrush(QtCore.Qt.NoBrush)
             p.drawEllipse(q, 9, 9)
             text(QtCore.QPointF(q.x(), q.y() - 20), "REJOIN", GHOST, 8, True)
+        for f in yellows:
+            if f.car is not None:
+                p.setBrush(QtCore.Qt.NoBrush)
+                for col, wd in ((BG, 6), (YELLOW, 3)):
+                    p.setPen(QtGui.QPen(QtGui.QColor(col), wd))
+                    p.drawEllipse(to(f.car.pos[0], f.car.pos[1] * zs), 11, 11)
         # cars: the visible set as on the ring, the engineered car last (on top)
         me = st.get("me")
         colour: Callable = st["colour"]
@@ -186,13 +207,13 @@ class LiveMap(QtWidgets.QWidget):
             if mine:                                    # dark casing, then white inside a yellow ring
                 p.setPen(QtGui.QPen(QtGui.QColor("#0b0e12"), 8))
                 p.drawEllipse(q, r, r)
-            p.setPen(QtGui.QPen(QtGui.QColor(GHOST if mine else ("#ffffff" if c.id in team_ids else BG)),
+            p.setPen(QtGui.QPen(QtGui.QColor(YELLOW if mine else ("#ffffff" if c.id in team_ids else BG)),
                                 4.5 if mine else 1.5))
             p.setBrush(QtGui.QColor("#ffffff" if mine else colour(c.klass)))
             p.drawEllipse(q, r, r)
             if mine:
                 text(q, c.short, "#0b0e12", 7, True)
-                text(QtCore.QPointF(q.x() + r + 28, q.y() - r - 8), "YOU", "#0b0e12", 10, True, fill=GHOST)
+                text(QtCore.QPointF(q.x() + r + 28, q.y() - r - 8), "YOU", "#0b0e12", 10, True, fill=YELLOW)
             elif c.id in team_ids or me is None or c.klass == me.klass:
                 text(QtCore.QPointF(q.x() + r + 11, q.y() - r - 4), c.short,
                      "#ffffff" if c.id in team_ids else "#c9d1da", 8)
@@ -200,7 +221,8 @@ class LiveMap(QtWidgets.QWidget):
             if c.in_lane:
                 tip += "\nin the pit lane"
             self._pts.append((q, tip))
-        draw_flags(p, st.get("flags"), me, L, st.get("t_ref") or 0.0)
+        if st.get("flag_boxes", True):
+            draw_flags(p, st.get("flags"), me, L, st.get("t_ref") or 0.0)
 
 
 # ====================================================================== timing screen
