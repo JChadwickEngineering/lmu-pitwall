@@ -9,8 +9,10 @@ parse() reads one file. class_priors() turns many files into per-class consumpti
 per km so a race at one circuit can borrow from others, and per circuit where the circuit has been raced.
 """
 import glob
+import html
 import os
 import re
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from statistics import median
@@ -251,6 +253,26 @@ def load(path) -> Optional[Result]:
 def folder_from_telemetry(tel_dir) -> str:
     """The results folder next to LMU's telemetry folder (UserData/Telemetry -> UserData/Log/Results)."""
     return os.path.join(os.path.dirname(os.path.normpath(tel_dir or "")), "Log", "Results") if tel_dir else DEFAULT_DIR
+
+
+def custom_teams(folder, now=None, hours=6.0) -> Dict[str, str]:
+    """{driver: team} from the last few hours' results files, for custom teams: the live data calls each of
+    them after its car model, and only these files hold the name its owner gave it."""
+    out = {}
+    now = time.time() if now is None else now
+    for path in files(folder)[:4]:
+        if now - os.path.getmtime(path) > hours * 3600:
+            break
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        except OSError:
+            continue
+        for block in re.findall(r"<Driver>(.*?)</Driver>", text, re.S):
+            name, veh, team = (re.search(rf"<{k}>([^<]*)</{k}>", block) for k in ("Name", "VehName", "TeamName"))
+            if name and veh and team and "custom team" in veh.group(1).lower() and team.group(1).strip():
+                out.setdefault(html.unescape(name.group(1)), html.unescape(team.group(1)).split(" #")[0].strip())
+    return out
 
 
 def files(folder=DEFAULT_DIR) -> List[str]:

@@ -7,6 +7,36 @@ BG, PANEL, FG, DIM = "#0b0e12", "#171c23", "#e8edf2", "#7d8794"
 GHOST = "#ffd60a"
 
 
+def draw_flags(p, flags, me=None, L=1.0, t_ref=0.0, x=10, y=10):
+    """The three sectors' flags as boxes: green, or yellow with the nearest corner and the time to it."""
+    w, h = 236, 30
+    font = QtGui.QFont(p.font())
+    for i, f in enumerate(flags or []):
+        r = QtCore.QRectF(x, y + i * (h + 4), w if f.yellow else 88, h)
+        p.setPen(QtGui.QPen(QtGui.QColor("#ffffff" if f.yellow else "#30a46c"), 1.5))
+        p.setBrush(QtGui.QColor(GHOST if f.yellow else "#12402a"))
+        p.drawRoundedRect(r, 4, 4)
+        font.setPointSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QtGui.QColor("#0b0e12" if f.yellow else "#7ee2a8"))
+        s = f"S{f.sector} "
+        if not f.yellow:
+            s += "GREEN"
+        else:
+            s += "YELLOW" + (f"  {f.corner}" if f.corner else "")
+            if f.car is not None and me is not None and f.car.id == me.id:
+                s += "  YOU"
+            elif f.car is not None:
+                s += f"  {f.car.label}"
+                if me is not None and t_ref:
+                    s += f"  {((f.dist - me.lap_dist) % L) / L * t_ref:.0f} s"
+        p.drawText(r.adjusted(8, 0, -6, 0), QtCore.Qt.AlignVCenter | QtCore.Qt.AlignLeft, s)
+
+
+ME_COL = "#ffffff"
+
+
 class Ring(QtWidgets.QWidget):
     LANE_MIN = 1 / 6          # smallest share of the ring the drawn pit lane covers
     GAP_R, GAP_SPAN = 0.62, 0.12   # gap scale circle and its reach either side (share of ring radius)
@@ -94,6 +124,15 @@ class Ring(QtWidgets.QWidget):
             p.setPen(QtGui.QPen(QtGui.QColor(col), width))
             p.drawLine(pt(d, r0), pt(d, r1))
 
+        # sectors under a yellow flag
+        secs = [d for d, _ in st.get("sectors", [])]
+        if len(secs) == 2:
+            ends = [0.0] + secs + [L]
+            for f in st.get("flags") or []:
+                if f.yellow:
+                    a0, a1 = ends[f.sector - 1] / L * 360, ends[f.sector] / L * 360
+                    p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 7, QtCore.Qt.SolidLine, QtCore.Qt.FlatCap))
+                    p.drawArc(QtCore.QRectF(cx - R, cy - R, 2 * R, 2 * R), int((90 - a1) * 16), int((a1 - a0) * 16))
         # control line
         tick(0, R - 12, R + 12, "#ffffff", 3)
         # sectors
@@ -140,6 +179,8 @@ class Ring(QtWidgets.QWidget):
         colour, team_ids = st["colour"], st["team_ids"]
         gaps = {r[0].id: r for r in rj.all_rows}
         vis = [c for c in cars if st["all_classes"] or c.klass == me.klass or c.id in team_ids]
+        if all(c.id != me.id for c in vis):
+            vis.append(me)
         vis = sorted(vis, key=lambda c: c.lap_dist % L)
 
         # pit lane: an inner lane from pit entry to pit exit, drawn while any car is in it
@@ -221,7 +262,7 @@ class Ring(QtWidgets.QWidget):
         for c in vis:
             col = QtGui.QColor(colour(c.klass))
             mine = c.id == me.id
-            rad = 9 if mine else 6.5
+            rad = 15 if mine else 6.5
             edge = QtGui.QColor("#ffffff") if (mine or c.id in team_ids) else QtGui.QColor(BG)
             in_box = c.in_lane and c.speed < 1.0
             if c.in_lane:
@@ -239,7 +280,8 @@ class Ring(QtWidgets.QWidget):
                 q = pt(c.lap_dist, R)
                 p.setBrush(col)
                 p.setPen(QtGui.QPen(edge, 2))
-            p.drawEllipse(q, rad, rad)
+            if not mine:                               # mine is drawn last, over everything
+                p.drawEllipse(q, rad, rad)
             # tag direction: where the dot is drawn (cars in the lane sit on the schematic lane)
             d_tag = c.lap_dist if not c.in_lane else \
                 (math.atan2(q.x() - cx, cy - q.y()) % (2 * math.pi)) / (2 * math.pi) * L
@@ -257,15 +299,15 @@ class Ring(QtWidgets.QWidget):
             tq = pt(d_tag, levels[lvl])
             p.setPen(QtGui.QPen(QtGui.QColor(colour(c.klass)), 1))
             p.drawLine(pt(d_tag, R + rad) if not c.in_lane else q, pt(d_tag, levels[lvl] - 10))
-            label = c.number or str(c.id)
+            label = c.short
             if mine:
-                text(tq, label, "#0b0e12", 10, True, fill=GHOST, wbox=44)
+                my_pt, my_tag = q, tq
             elif c.id in team_ids:
                 text(tq, label, "#ffffff", 10, True, box="#ffffff", fill=colour(c.klass), wbox=44)
             else:
                 text(tq, label, "#ffffff", 9, True, fill=colour(c.klass), wbox=40)
             r = gaps.get(c.id)
-            tip = f"#{c.number} {c.code}  {c.driver}\n{c.team}  ({c.klass})  P{c.place}"
+            tip = f"{c.label} {c.code}  {c.driver}\n{c.team}  ({c.klass})  P{c.place}"
             if r is not None:
                 tip += f"\nnow {r[2]:+.1f} s, after your stop {r[1]:+.1f} s {r[3]}"
             if c.in_lane:
@@ -327,6 +369,16 @@ class Ring(QtWidgets.QWidget):
             else:
                 text(pt(d, rr), s, GHOST, 8, box=GHOST, fill=BG)
 
+        # my car, over everything: big, white inside a bright yellow ring, with its number
+        p.setPen(QtGui.QPen(QtGui.QColor("#0b0e12"), 9))
+        p.setBrush(QtGui.QColor(ME_COL))
+        p.drawEllipse(my_pt, 15, 15)
+        p.setPen(QtGui.QPen(QtGui.QColor(GHOST), 5))
+        p.drawEllipse(my_pt, 15, 15)
+        text(my_pt, me.short, "#0b0e12", 8, True)
+        text(my_tag, f"{me.short} YOU", "#0b0e12", 13, True, box="#ffffff", fill=GHOST)
+        draw_flags(p, st.get("flags"), me, L, t_ref)
+
         # centre: stop loss and the position change
         in_stop = st.get("in_stop", False)
         text(QtCore.QPointF(cx, cy - 34), f"{rj.p_seconds:.1f}", "#f5a524" if in_stop else FG, 30, True)
@@ -335,6 +387,6 @@ class Ring(QtWidgets.QWidget):
         d = rj.lost
         col = "#30a46c" if d <= 0 else ("#f5a524" if d <= 2 else "#e5484d")
         text(QtCore.QPointF(cx, cy + 28), f"P{rj.place_class_now}  ->  P{rj.place_class_after}", col, 18, True)
-        text(QtCore.QPointF(cx, cy + 54), f"{me.klass}   #{me.number}  {me.code}", DIM, 9)
+        text(QtCore.QPointF(cx, cy + 54), f"{me.klass}   {me.label}  {me.code}", DIM, 9)
         text(QtCore.QPointF(cx, cy + 74), f"dashed ring: level with you after the stop", DIM, 7)
         text(QtCore.QPointF(cx, cy + 88), f"stem out = ahead, in = behind (to {scale_s:.0f} s)", DIM, 7)

@@ -109,6 +109,8 @@ class PlannerHub(QtCore.QObject):
         self.entry = None                    # (et, lap_dist) when my car entered the lane
         self.prev_lane = None
         self._race_key = None                # (session id, session time) at the last race tick
+        self._waiting, self._green_et = False, None    # race not yet green; the game's clock when it went green
+        self.entry_stint = 0                 # the stint the last visit to the pit lane ended
         self._on_track = False               # my car has been out on track in this race
         self.exported_end = False
         self.export_note = ""
@@ -425,8 +427,16 @@ class PlannerHub(QtCore.QObject):
             self._load_setups()
         p = self.plan
         # settings from the game
-        if race and ses.end_et > 0 and ses.end_et < 100 * 3600:
-            p.offer("duration_s", float(round(ses.end_et)), P.SRC_GAME)
+        if not race or ses.before_green:
+            self._waiting, self._green_et = bool(race), None
+        elif self._waiting:
+            self._waiting, self._green_et = False, ses.et
+        if race and not ses.before_green and 0 < ses.end_et < 100 * 3600:
+            # the session also holds the wait and formation lap before the green. An app started mid-race
+            # did not see those, so a figure that differs by only that much is left alone
+            length = float(round(ses.end_et - (self._green_et or 0.0)))
+            if self._green_et is not None or not 0 < length - (p.get("duration_s") or 0) <= 900:
+                p.offer("duration_s", length, P.SRC_GAME)
         tel = own is not None and own.source == "telemetry"
         if tel and own.fuel_cap:
             self._game_tank(me, model, float(own.fuel_cap))
@@ -435,7 +445,7 @@ class PlannerHub(QtCore.QObject):
             p.offer("pit_loss_s", round(lane, 1), P.SRC_MEASURED)
         if self.session_kind == "practice":          # feeds the expectations; qualifying pace does not
             f, v = lap_rec.per_lap("fuel_used")[0], lap_rec.per_lap("ve_used")[0]
-            if f:
+            if f and not getattr(own, "fuel_est", False):
                 p.offer("fuel_per_lap", round(f, 2), P.SRC_PRACTICE)
             if v:
                 p.offer("ve_per_lap", round(v, 2), P.SRC_PRACTICE)
@@ -462,51 +472,127 @@ class PlannerHub(QtCore.QObject):
             self._on_track = True
         if not self._on_track:
             return                                   # in the garage or on the way to the grid: not a stop
+        clock = P.race_clock(ses.et, ses.end_et, p.get("duration_s"), self._green_et)
+        if getattr(me, "finish_status", 0) in (1, 2, 3):    # my race is run: the drive back in is not a stop
+            if not self.exported_end and line.pending is None:
+                self._finish(clock)
+            return
         # stops of my car: actual figures, tyres, measured stop components
-        stop = self.stops.update(ses.et, me, own)
+        stop = self.stops.update(clock, me, own)
         if not lane_now and self.entry is None:
-            self.cur_stint = max(self.cur_stint, me.n_stops)     # joined mid-race: the game's stop count
+            self.cur_stint = max(self.cur_stint, me.n_stops - p.pen_ticks())   # joined mid-race: the game's count
         if self.prev_lane is not None and lane_now and not self.prev_lane:
-            self._pit_entry(ses.et, me)
-        if stop is not None:
-            self._pit_exit(ses.et, me, own, stop, t_ref, ses.track_len)
+            self._pit_entry(clock, me)
+        kind = P.penalty_kind(stop) if stop is not None else ""
+        if kind:
+            self._penalty(clock, me, line, stop, kind, t_ref, ses.track_len)
+        elif stop is not None:
+            self._pit_exit(clock, me, own, stop, t_ref, ses.track_len)
         self.prev_lane = lane_now
         if p.stints and p.stints[0].started_et is None and me.laps >= 1:
             p.stints[0].started_et = 0.0
             if me.driver and not p.stints[0].driver:
                 p.stints[0].driver = me.driver
             p.dirty = True
+        line.pen_ticks = lap_rec.pen_ticks = p.pen_ticks()
         # where the car is now, for the suggestion
         idx = min(self.cur_stint, len(p.stints) - 1)
         racing_done = sum(1 for x in p.laps if x.stint == idx + 1 and not x.kind)
         L = ses.track_len or 1.0
-        self.live = P.Live(now=ses.et, stint=idx, racing_done=racing_done,
+        self.live = P.Live(now=clock, stint=idx, racing_done=racing_done,
                            frac=min(max(me.lap_dist / L, 0.0), 1.0),
                            fuel=own.fuel if tel else None, ve=own.ve if tel else None,
-                           in_lane=lane_now, out_lap=bool(line.started_in_lane and idx > 0))
+                           in_lane=lane_now, out_lap=bool(line.started_in_lane and idx > 0),
+                           owed_s=getattr(me, "n_penalties", 0) * float(p.get("pit_loss_s") or 0.0))
         self.recompute()
-        # the flag: export once at the end of the race
+        # the flag falls for the leader: my last lap is still to come, so wait for it, but not for ever
         dur = p.get("duration_s") or 0
-        if not self.exported_end and ((ses.phase == 8) or (dur and ses.et > dur + 300)):
-            self.exported_end = True
-            self._autosave()
-            self.export(why="race end")
+        if not self.exported_end and dur and clock > dur + 600:
+            self._finish(clock)
+
+    def _finish(self, et):
+        """The car's race is over, its last lap logged: close the last stint, save and export once."""
+        p = self.plan
+        i = min(self.cur_stint, len(p.stints) - 1)
+        s = p.stints[i]
+        if not s.locked:
+            s.ended_et, s.locked = et, True
+            s.laps_done = sum(1 for x in p.stint_laps(i) if not x.kind)
+        self.exported_end = p.dirty = True
+        self._autosave()
+        self.export(why="race end")
+        self.recompute(force=True)
+        self.changed.emit()
 
     def _pit_entry(self, et, me):
         p = self.plan
         idx = min(self.cur_stint, len(p.stints) - 1)
         s = p.stints[idx]
+        self.entry_stint = idx
         s.ended_et = et
         s.laps_done = sum(1 for x in p.laps if x.stint == idx + 1 and not x.kind)
         s.locked = True
-        self.entry = (et, me.lap_dist, idx)
+        self.entry = (et, me.lap_dist, idx, me.laps, me.n_stops)
         p.dirty = True
+        self.changed.emit()
+
+    def estimate_fuel(self, own):
+        """The game sends no fuel for another driver's car. Its virtual energy is real and fuel goes in and is
+        burnt with it, so fuel is that times the stint's litres per % (or the planned use per lap of each)."""
+        if own is None or own.source != "telemetry" or own.fuel is not None or own.ve is None:
+            return
+        p = self.plan
+        idx = min(self.cur_stint, len(p.stints) - 1)
+        ratio = next((s.fuel_ratio for s in reversed(p.stints[:idx + 1]) if s.fuel_ratio), None)
+        if not ratio and p.get("fuel_per_lap") and p.get("ve_per_lap"):
+            ratio = p.get("fuel_per_lap") / p.get("ve_per_lap")
+        if ratio:
+            own.fuel = min(own.ve * ratio, own.fuel_cap or float("inf"))
+            own.fuel_est = True
+            own.ch["fuel"] = own.fuel
+
+    def stop_was_penalty(self, i):
+        """The user says the stop before stint i was a penalty."""
+        if not self.plan.stop_was_penalty(i):
+            return False
+        if self.cur_stint >= i:
+            self.cur_stint -= 1
+        if self.entry is not None and self.entry[2] >= i:
+            self.entry = self.entry[:2] + (self.entry[2] - 1,) + self.entry[3:]
+        self.edited()
+        return True
+
+    def _penalty(self, et, me, line, stop, kind, t_ref, L):
+        """A drive-through or stop-and-go served: the stint goes on as if it had not, less the time."""
+        p = self.plan
+        lost = ticks = 0
+        if self.entry is not None:
+            ticks = max(0, me.n_stops - self.entry[4])
+            if t_ref:
+                frac = ((me.lap_dist - self.entry[1]) % L) / L if L else 0.0
+                lost = round(max(0.0, (et - self.entry[0]) - frac * t_ref), 2)
+            s = p.stints[self.entry[2]]
+            s.ended_et = s.laps_done = None
+            s.locked = False
+            for x in p.laps:
+                if x.lap > self.entry[3] and x.kind.endswith("IN") and not x.manual:
+                    x.kind, x.note = x.kind[:-2].rstrip("/"), (x.note or f"{kind} penalty")
+        self.entry = None
+        p.penalties.append({"kind": kind, "stint": self.cur_stint + 1, "lap": me.laps, "et": round(et, 1),
+                            "stationary": round(stop.get("stationary", 0.0), 2), "lost": lost, "ticks": ticks})
+        if hasattr(line, "drove_through"):
+            line.drove_through()
+        name = "Drive-through" if kind == "DT" else "Stop-and-go"
+        self.message.emit(f"{name} penalty served, {lost:.1f} s lost: stint {self.cur_stint + 1} carries on")
+        p.dirty = True
+        self._autosave()
+        self.recompute(force=True)
         self.changed.emit()
 
     def _pit_exit(self, et, me, own, stop, t_ref, L):
         p = self.plan
         entry_stint = self.entry[2] if self.entry is not None else self.cur_stint
-        idx = max(me.n_stops, entry_stint + 1)
+        idx = max(me.n_stops - p.pen_ticks(), entry_stint + 1)
         self.cur_stint = idx
         while len(p.stints) <= idx:
             last = p.stints[-1]
@@ -518,9 +604,10 @@ class PlannerHub(QtCore.QObject):
             frac = ((me.lap_dist - self.entry[1]) % L) / L if L else 0.0
             s.stop_s = round(max(0.0, (et - self.entry[0]) - frac * t_ref), 2)
         if me.driver:
-            if s.driver and s.driver != me.driver:
-                self.message.emit(f"Stint {idx + 1}: planned driver {s.driver}, {me.driver} is in the car")
-            s.driver = me.driver
+            if not P.same_driver(s.driver, me.driver):
+                if s.driver:
+                    self.message.emit(f"Stint {idx + 1}: planned driver {s.driver}, {me.driver} is in the car")
+                s.driver = me.driver
             s.auto["driver"] = "detected"
         if stop.get("corners") is not None:
             s.corners = list(stop["corners"])
@@ -533,11 +620,14 @@ class PlannerHub(QtCore.QObject):
             s.ve = round(float(own.ve), 1)
             s.auto["ve"] = "detected"
         if tel and own.fuel:
+            est = getattr(own, "fuel_est", False)
+            if est and s.fuel_ratio and own.ve:          # worked out with the last stint's ratio until now
+                own.fuel = min(own.ve * s.fuel_ratio, own.fuel_cap or float("inf"))
             s.fuel_start = round(float(own.fuel), 2)
-            if own.ve:
+            if own.ve and not est:
                 s.fuel_ratio = round(float(own.fuel) / float(own.ve), 3)
         rec = {k: (round(v, 3) if isinstance(v, float) else v) for k, v in stop.items()
-               if k in ("entry_et", "exit_et", "stationary", "fuel_added", "corners", "compound", "driver_change")}
+               if k in ("entry_et", "exit_et", "stationary", "fuel_added", "fuel_est", "corners", "compound", "driver_change")}
         rec["stint"] = idx + 1
         p.stops.append(rec)
         for k, v in P.measured_stop_settings(p.stops, p.get("refuel_lps")).items():
@@ -549,15 +639,24 @@ class PlannerHub(QtCore.QObject):
         self.recompute(force=True)
         self.changed.emit()
 
+    def place_lap(self, ev):
+        """The plan's own stint for a lap: the game's count of stops leaves some out and adds penalties."""
+        if self.session_kind == "race" and self._on_track:
+            # an in lap belongs to the stint it ends, though the stop may be over before the line
+            ev.stint = (self.entry_stint if ev.kind.endswith("IN") else self.cur_stint) + 1
+
     def on_lap_event(self, ev):
         """A line crossing of the engineered car (from LineLogger)."""
         if self.session_kind != "race":
             return
         p = self.plan
+        self.place_lap(ev)
         if any(x.lap == ev.lap for x in p.laps):
             return
         p.add_lap(P.Lap(lap=ev.lap, stint=ev.stint, time=ev.time, fuel=ev.fuel, ve=ev.ve, kind=ev.kind,
-                        driver=ev.driver, excel=ev.status))
+                        driver=ev.driver, excel=ev.status, note="invalid" if getattr(ev, "invalid", False) else ""))
+        if 0 < ev.stint <= len(p.stints) and p.stints[ev.stint - 1].locked:     # its in lap, logged after it ended
+            p.stints[ev.stint - 1].laps_done = sum(1 for x in p.stint_laps(ev.stint - 1) if not x.kind)
         self.events[ev.lap] = ev
         self.recompute(force=True)
         self.changed.emit()
@@ -1128,9 +1227,9 @@ class RaceSetupTab(QtWidgets.QWidget):
 
 class StintPlanTab(QtWidgets.QWidget):
     COLS = ["#", "Driver", "Tyre", "FL", "FR", "RL", "RR", "Taken", "Laps", "Sugg. laps", "Fuel ratio", "VE taken",
-            "Sugg. VE", "Fuel (L)", "Limit", "Target", "Burn", "Avg lap", "Pace", "Stop (s)", "Start", "End", "Left",
+            "Sugg. VE", "Fuel (L)", "Limit", "Target", "Burn", "Target VE/lap", "VE/lap", "Avg lap", "Pace", "Stop (s)", "Start", "End", "Left",
             "Weather", "Flags"]
-    C_DRV, C_TYRE, C_W0, C_LAPS, C_SL, C_RATIO, C_VE, C_SVE, C_FLAGS = 1, 2, 3, 8, 9, 10, 11, 12, 24
+    C_DRV, C_TYRE, C_W0, C_LAPS, C_SL, C_RATIO, C_VE, C_SVE, C_FLAGS = 1, 2, 3, 8, 9, 10, 11, 12, 26
     LCOLS = ["Lap", "Stint", "Driver", "Stint lap", "Type", "Lap time", "Fuel left", "Fuel used", "VE left",
              "VE used", "Use vs target", "Laps to go", "Fuel proj.", "VE proj.", "Counted", "Excel", "Note"]
     L_STINT, L_TYPE, L_TIME, L_FUEL, L_VE, L_COUNT, L_NOTE = 1, 4, 5, 6, 8, 14, 16
@@ -1179,7 +1278,7 @@ class StintPlanTab(QtWidgets.QWidget):
         left.addWidget(self.table, 1)
         btns = QtWidgets.QHBoxLayout()
         for text, fn in (("Add stint", self._add_stint), ("Remove last stint", self._remove_stint),
-                         ("Unlock selected", self._unlock), ("Lock selected", self._lock)):
+                         ("Stop was a penalty", self._penalty), ("Unlock selected", self._unlock), ("Lock selected", self._lock)):
             b = QtWidgets.QPushButton(text)
             b.clicked.connect(fn)
             btns.addWidget(b)
@@ -1260,6 +1359,11 @@ class StintPlanTab(QtWidgets.QWidget):
         if len(p.stints) > 1 and not p.stints[-1].locked and p.stints[-1].started_et is None:
             p.stints.pop()
             self.hub.edited()
+
+    def _penalty(self):
+        rows = [r for r in self._selected_rows(self.table) if r > 0]
+        if not any([self.hub.stop_was_penalty(r) for r in reversed(rows)]):
+            self.hub.message.emit("Select the stint that began after the drive-through or stop-and-go")
 
     def _unlock(self):
         for r in self._selected_rows(self.table):
@@ -1367,6 +1471,8 @@ class StintPlanTab(QtWidgets.QWidget):
                     continue
                 s, r = p.stints[i], rows[i]
                 locked = s.locked
+                if not r.target_ve and s.ve and sug is not None and i < len(sug.laps) and sug.laps[i]:
+                    r.target_ve = s.ve / (sug.laps[i] + r.inout)      # no laps planned: those suggested
                 bg = LOCKED_BG if locked else None
                 mark = f"{i + 1}" + (" done" if locked else (" now" if i == cur else ""))
                 _put(self.table, i, 0, _item(mark, colour=AMBER if i == cur else (DIM if locked else FG), bg=bg))
@@ -1392,13 +1498,17 @@ class StintPlanTab(QtWidgets.QWidget):
                     14: (r.limit, AMBER if r.limit == "VE" else None),
                     15: (f"{r.target:.2f} {r.target_unit}" if r.target else "-", None),
                     16: (self._burn_txt(r), None),
-                    17: (P.fmt_lap(r.avg_lap) if r.avg_lap else "-", None),
-                    18: (_f(r.pace_delta, "{:+.2f}"), self._pace_col(r.pace_delta)),
-                    19: (_f(r.stop_s, "{:.1f}") if i > 0 else "-", None),
-                    20: (P.fmt_hms(r.start) if r.start is not None else "-", None),
-                    21: (P.fmt_hms(r.end) if r.end is not None else "-", None),
-                    22: (P.fmt_hms(r.left) if r.left is not None else "-", None),
-                    23: (r.weather or "-", None),
+                    17: (f"{r.target_ve:.2f} %" if r.target_ve else "-", None),
+                    18: (f"{r.burn_ve:.2f} %" if r.burn_ve else "-",
+                         None if not (r.burn_ve and r.target_ve) else
+                         (RED if r.burn_ve > r.target_ve + 0.005 else GREEN)),
+                    19: (P.fmt_lap(r.avg_lap) if r.avg_lap else "-", None),
+                    20: (_f(r.pace_delta, "{:+.2f}"), self._pace_col(r.pace_delta)),
+                    21: (_f(r.stop_s, "{:.1f}") if i > 0 else "-", None),
+                    22: (P.fmt_hms(r.start) if r.start is not None else "-", None),
+                    23: (P.fmt_hms(r.end) if r.end is not None else "-", None),
+                    24: (P.fmt_hms(r.left) if r.left is not None else "-", None),
+                    25: (r.weather or "-", None),
                     self.C_FLAGS: ("  ".join(r.flags), RED if r.flags else None),
                 }
                 for c, (txt, how) in vals.items():
@@ -1425,7 +1535,7 @@ class StintPlanTab(QtWidgets.QWidget):
             return f"{r.burn_ve:.2f} %/lap"
         if r.burn_fuel:
             return f"{r.burn_fuel:.2f} L/lap"
-        return "-"
+        return f"{r.burn_ve:.2f} %/lap" if r.burn_ve else "-"
 
     def _pace_col(self, d):
         if d is None:
@@ -1476,6 +1586,10 @@ class StintPlanTab(QtWidgets.QWidget):
                  (f"<span style='color:{col}'><b>{cov}</b> {P.fmt_hms(s['vs_duration'])}</span>" if cov else
                   f"<span style='color:{DIM}'>set the race duration</span>"),
                  f"stop time {P.fmt_hms(s['stop_time'])}",
+                 *([f"<span style='color:{AMBER}'>penalties: "
+                    + ", ".join(f"{x['kind']}" + (f" lap {x['lap']}" if x.get("lap") else "")
+                                + (f" ({x['lost']:.0f} s)" if x.get("lost") else "") for x in sorted(p.penalties, key=lambda x: x.get("lap") or 0))
+                    + "</span>"] if p.penalties else []),
                  f"<span style='color:{RED if s['flags'] else DIM}'>{s['flags']} stints flagged</span>",
                  f"<span style='color:{RED if s['below_fair'] else DIM}'>{s['below_fair']} drivers below fair share</span>"]
         return "   |   ".join(parts)

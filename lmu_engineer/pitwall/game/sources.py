@@ -73,16 +73,29 @@ class Car:
 
     @property
     def in_lane(self):
-        """In the pit lane by either flag (mInPits is not always accurate for remote cars)."""
-        return self.in_pits or self.pit_state >= 2
+        """In the pit lane by either flag (mInPits is not always accurate for remote cars).
+
+        Pit state 5 (garage) is not trusted on its own: it sticks on some remote cars all race (seen live
+        on cars running at 260 km/h)."""
+        return self.in_pits or self.pit_state in (2, 3, 4)
 
     @property
     def code(self):
         return driver_code(self.driver)
 
     @property
+    def custom(self):
+        """A custom team's car. LMU calls every one of them #397, so the number says nothing."""
+        return "custom team" in (self.vehicle or "").lower()
+
+    @property
+    def short(self):
+        """What to mark the car with on the ring and map: its number, or its driver's code."""
+        return self.code if self.custom else (self.number or str(self.id))
+
+    @property
     def label(self):
-        return f"#{self.number}" if self.number else f"id{self.id}"
+        return self.short if self.custom else (f"#{self.number}" if self.number else f"id{self.id}")
 
 
 @dataclass
@@ -104,6 +117,7 @@ class Own:
     compound_f: str = ""
     compound_r: str = ""
     source: str = "telemetry"           # "telemetry" or "scoring"
+    fuel_est: bool = False              # fuel worked out from virtual energy, not sent by the game
 
 
 @dataclass
@@ -139,6 +153,13 @@ class Session:
     @property
     def is_quali(self):
         return 5 <= self.session <= 8
+
+    @property
+    def kind(self):
+        """practice, qualifying, warm-up or race."""
+        if self.is_race:
+            return "race"
+        return "qualifying" if self.is_quali else ("warm-up" if self.session == 9 else "practice")
 
     @property
     def before_green(self):
@@ -202,11 +223,33 @@ def class_name(raw, code=None):
     return raw or "?"
 
 
-def own_from_telem(t) -> Own:
+def placeholder_telem(t) -> bool:
+    """True for another driver's car, whose fuel, tyres and settings the game does not send: exactly half
+    a tank and four unworn tyres, on every car, all race (seen live). Its virtual energy is real."""
+    return t.mFuelCapacity > 0 and abs(t.mFuel - t.mFuelCapacity / 2) < 0.01 \
+        and all(w.mWear == 1.0 for w in t.mWheel)
+
+
+# channels that hold a fixed placeholder on another driver's car
+PLACEHOLDERS = ("fuel", "tc", "tc_slip", "tc_cut", "abs", "motor_map", "migration", "bias") + tuple(
+    f"{k}_{w}" for k in ("tyre_w", "tyre_p", "brake_t") for w in channels.WHEELS)
+
+
+def own_from_telem(t, player=True) -> Own:
+    """player: this is our own car, so nothing in it is a placeholder."""
     ch = channels.from_telem(t)
     W = t.mWheel
+    if not player and placeholder_telem(t):
+        for k in PLACEHOLDERS:
+            ch.pop(k, None)
+        return Own(
+            et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done
+            lap_start_et=t.mLapStartET,
+            speed=ch["speed"] / 3.6, ch=ch, fuel_cap=t.mFuelCapacity, ve=ch["ve"], soc=ch["soc"],
+            tyre_t=[tuple(w.mTemperature[j] - 273.15 for j in range(3)) for w in W] if W[0].mTemperature[1] > 1 else [])
     return Own(
-        et=t.mElapsedTime, lap_number=t.mLapNumber, lap_start_et=t.mLapStartET,
+        et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done
+            lap_start_et=t.mLapStartET,
         speed=ch["speed"] / 3.6, ch=ch, fuel=t.mFuel, fuel_cap=t.mFuelCapacity,
         ve=ch["ve"], soc=ch["soc"],
         # remote cars arrive with tyre temperatures of 0 K and pressures of 0 (seen live)
@@ -406,7 +449,7 @@ class LmuSource:
 
         def telem(cid, _t=tel_by_id):
             t = _t.get(cid)
-            return own_from_telem(t) if t is not None else None
+            return own_from_telem(t, cid == player_tel) if t is not None else None
         return Snapshot(ses, cars, telem, player_tel)
 
 

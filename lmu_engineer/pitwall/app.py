@@ -17,6 +17,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 import time
 
 import numpy as np
@@ -41,6 +42,7 @@ from pitwall.plan.planner_ui import CarSetupTab, PlannerHub, RaceSetupTab, Stint
 from pitwall.live.live_ui import LiveMap, RaceControlTab, TimingTab, WeatherTab
 from pitwall.live.ring import Ring
 from pitwall.live.track import TrackModel
+from pitwall.watchdog import Watchdog
 
 # what the app writes lives in userdata/ (beside the .exe when built); what it ships with in resources/
 HERE = paths.USER
@@ -48,6 +50,8 @@ APP_NAME = "Virtual Pit Wall"
 ICON = paths.resource("icon.png")
 SETTINGS = os.path.join(HERE, "settings.json")
 
+SESSION_COL = {"practice": ("#1f5f8b", "#ffffff"), "qualifying": ("#7a3fa8", "#ffffff"),   # (background, text)
+               "warm-up": ("#5b6672", "#ffffff"), "race": ("#2f8f4e", "#ffffff")}
 PHASES = {0: "Before session", 1: "Recon laps", 2: "Grid walk", 3: "Formation", 4: "Countdown",
           5: "Green", 6: "Full course yellow", 7: "Stopped", 8: "Session over", 9: "Paused"}
 CLASS_COLOURS = {"Hypercar": "#e5484d", "LMP2": "#3e63dd", "LMGT3": "#30a46c", "LMP3": "#ab4aba",
@@ -59,11 +63,11 @@ P_ACC, P_LINE, P_TRACK = "#4cc2ff", "#2a313b", "#232a33"
 P_GREEN, P_RED, P_AMBER, P_BLUE, P_PURPLE = "#30a46c", "#e5484d", "#f5a524", "#4cc2ff", "#c77dff"
 
 DEFAULTS = {"mode": "observed", "lane_loss": 25.0, "service": 35.0, "assume_due": True,
-            "default_stint": 0, "t_ref": 0.0, "window": 12.0, "other_classes": False, "log": True,
+            "default_stint": 0, "t_ref": 0.0, "window": 12.0, "other_classes": True,
             "plots": channels.DEFAULT_PLOTS, "ref_mode": analysis.REF_DRIVER, "team": "",
             "ring_all": False, "last_call_s": 5.0, "marker_s": 30.0, "use_fuel": True,
             "excel_live": True, "excel_book": "", "lmu_dir": lmu_files.DEFAULT_DIR,
-            "pit_view": "ring"}
+            "pit_view": "ring", "pit_opts": False}
 
 
 
@@ -102,16 +106,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refdir = os.path.join(user_dir, "refs")
         self.source = source
         self.s = dict(DEFAULTS, **settings)
-        self.s["log"] = bool(self.s["log"] and log_enabled)
+        if "pit_opts" not in settings:         # settings from before the table could show traffic
+            self.s["other_classes"] = True
         self.headless = headless
         self.hub = PlannerHub(user_dir, headless=headless)
         self.hub.entry_models = lambda: RD.entry_models(RX.folder_from_telemetry(self.s.get("lmu_dir")))
         self.lib = Library(root, self.s.get("lmu_dir"))
         self.rec = SessionRecorder(self.lib.dirs["recorded"])
-        self.rec.enabled = bool(self.s["log"])
+        # never from or into the saved settings: a run started with recording off used to turn it off for good
+        self.rec.enabled = bool(log_enabled)
         self._t0 = time.time()
         self._ws_decided = False
         self._live_seen = 0.0
+        self._teams = None
         self._setups_key = None
         self.tracker = analysis.StintTracker()
         self.tracker.use_fuel = bool(self.s["use_fuel"])
@@ -131,6 +138,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tick = 0
         self.class_order = []
         self.car_choice = None            # None = automatic
+        self._choice = None               # the chosen car's (driver, vehicle): ids are not for life
+        self._choice_lost = False
+        self._moved = False
         self.track = None
         self.model = ""
         self.n_losses = 0
@@ -163,6 +173,10 @@ class MainWindow(QtWidgets.QMainWindow):
         pg.setConfigOptions(antialias=False)
 
         top = QtWidgets.QHBoxLayout()
+        self.ses_badge = QtWidgets.QLabel("")        # which session is running
+        self.ses_badge.setAlignment(QtCore.Qt.AlignCenter)
+        self.ses_badge.hide()
+        top.addWidget(self.ses_badge)
         self.status = QtWidgets.QLabel("Starting")
         self.status.setStyleSheet(f"padding:6px; background:{PANEL}; font-size:14px;")
         top.addWidget(self.status, 1)
@@ -173,7 +187,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.car_combo = QtWidgets.QComboBox()
         self.car_combo.setMinimumWidth(320)
         self.car_combo.addItem("Automatic", None)
-        self.car_combo.currentIndexChanged.connect(lambda _: setattr(self, "car_choice", self.car_combo.currentData()))
+        self.car_combo.currentIndexChanged.connect(lambda _i: self._choose_car(self.car_combo.currentData()))
         lo.addWidget(self.car_combo)
         lo.addWidget(QtWidgets.QLabel("Team name contains"))
         self.team_edit = QtWidgets.QLineEdit(self.s["team"])
@@ -231,6 +245,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.step)
         self.timer.start(33)
+        self.watchdog = None if headless else Watchdog(os.path.join(user_dir, "freezes.log"))
         self.tracker.default_stint["*"] = int(self.s["default_stint"]) or 0
 
     # ================================================================== building
@@ -296,6 +311,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.num.setStyleSheet(f"background:{PANEL}; border:1px solid {P_LINE}; border-radius:6px; padding:8px 10px;")
         self.num.setAlignment(QtCore.Qt.AlignTop)
         self.num.setTextFormat(QtCore.Qt.RichText)
+        self.live_lbl = QtWidgets.QLabel("-")      # what the car is doing this instant
+        self.live_lbl.setStyleSheet(f"background:{PANEL}; border:1px solid {P_LINE}; border-radius:6px; "
+                                    "padding:4px 10px;")
+        self.live_lbl.setTextFormat(QtCore.Qt.RichText)
+        side.addWidget(self.live_lbl)
         side.addWidget(self.num)
         self.lap_table = QtWidgets.QTableWidget(0, 6)
         self.lap_table.setHorizontalHeaderLabels(["Lap", "Time", "Driver", "Fuel", "VE", "Clean"])
@@ -350,13 +370,14 @@ class MainWindow(QtWidgets.QMainWindow):
         strip.setMaximumHeight(22)
         self.corner_strip = strip
         rows = [("delta", "Delta to reference", "s, + is slower", [("delta", "#ffd60a")], False, None)] + vis
-        self._plot_yr = []
+        self._plot_yr, self._plot_vals = [], []
         for i, (pid, title, unit, chans, step, yr) in enumerate(rows):
             # value-axis floor/ceiling: the plot's fixed range, or a zero floor for non-negative channels
             self._plot_yr.append(yr or ((0, None) if pid in self.NON_NEGATIVE else None))
             p = self.gl.addPlot(row=i + 1, col=0)
-            names = "".join(f"&nbsp;&nbsp;<span style='color:{col}'>{channels.CHANNELS[k][0]}</span>"
-                            for k, col in chans) if len(chans) > 1 else ""
+            names = ""
+            self._plot_vals.append((p, f"<span style='color:{DIM}'>{title}" + (f" ({unit})" if unit else "")
+                                    + "</span>", chans))
             p.setTitle(f"<span style='color:{DIM}'>{title}" + (f" ({unit})" if unit else "") + f"</span>{names}",
                        size="9pt", justify="left")
             p.showGrid(x=True, y=True, alpha=0.15)
@@ -462,6 +483,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_pit_view(self.s["pit_view"])
         lay.addLayout(left, 3)
         right = QtWidgets.QVBoxLayout()
+        self.pit_opts = QtWidgets.QWidget()      # the settings, tucked away to give the tables the room
+        opts = QtWidgets.QVBoxLayout(self.pit_opts)
+        opts.setContentsMargins(0, 0, 0, 0)
+        self.opts_btn = QtWidgets.QPushButton("Pit settings")
+        self.opts_btn.setCheckable(True)
+        self.opts_btn.setChecked(bool(self.s["pit_opts"]))
+        self.opts_btn.setToolTip("Show or hide the stop loss and display settings")
+        self.opts_btn.toggled.connect(self._show_pit_opts)
+        right.addWidget(self.opts_btn)
+        right.addWidget(self.pit_opts)
         box = QtWidgets.QGroupBox("Stop time loss")
         form = QtWidgets.QFormLayout(box)
         self.mode_manual = QtWidgets.QRadioButton("Manual: pit lane loss + service")
@@ -474,7 +505,7 @@ class MainWindow(QtWidgets.QMainWindow):
         form.addRow(self.mode_obs)
         self.obs_lbl = QtWidgets.QLabel("none yet")
         form.addRow("Observed", self.obs_lbl)
-        right.addWidget(box)
+        opts.addWidget(box)
         box = QtWidgets.QGroupBox("Prediction and display")
         form = QtWidgets.QFormLayout(box)
         form.addRow("Reference lap (0 = auto)", self._spin("t_ref", 0, 600, 0.5, 1, " s"))
@@ -497,14 +528,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.track_lbl.setWordWrap(True)
         row.addWidget(self.track_lbl, 1)
         form.addRow(row)
-        right.addWidget(box)
-        self.pit_table = QtWidgets.QTableWidget(0, 7)
-        self.pit_table.setHorizontalHeaderLabels(["After", "Car", "Driver", "Gap after", "Gap now", "Stint", "Stop in"])
-        self.pit_table.verticalHeader().hide()
-        hh = self.pit_table.horizontalHeader()
-        hh.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
-        right.addWidget(self.pit_table, 1)
-        self.pit_table.setToolTip("Gap after: seconds ahead (+) or behind (-) once you rejoin. P in pit lane, "
+        opts.addWidget(box)
+        self.pit_opts.setVisible(bool(self.s["pit_opts"]))
+
+        def table(title, heads, tip):
+            lab = QtWidgets.QLabel(title)
+            lab.setStyleSheet(f"color:{P_ACC}; font-weight:bold; padding-top:4px;")
+            right.addWidget(lab)
+            t = QtWidgets.QTableWidget(0, len(heads))
+            t.setHorizontalHeaderLabels(heads)
+            t.verticalHeader().hide()
+            t.verticalHeader().setDefaultSectionSize(26)
+            t.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            t.setSelectionMode(QtWidgets.QAbstractItemView.NoSelection)
+            hh = t.horizontalHeader()
+            hh.setSectionResizeMode(QtWidgets.QHeaderView.Stretch)
+            t.setToolTip(tip)
+            right.addWidget(t, 1)
+            return t
+        self.rel_table = table("RELATIVE: cars around you on the road now",
+                               ["Gap", "Car", "Driver", "Class", "Pos", "Last lap", "Laps"],
+                               "Seconds ahead (+) or behind (-) of you on the road, every class.\n"
+                               "Laps: +1 is a lap ahead of you (red, let them by), -1 a lap behind (blue).")
+        self.pit_table = table("AFTER YOUR STOP: where you rejoin",
+                               ["After", "Car", "Driver", "Gap after", "Gap now", "Stint", "Stop in"],
+                                  "Gap after: seconds ahead (+) or behind (-) once you rejoin. Your class is on race "
+                                  "position, the other classes on the road. P in pit lane, "
                                   "D expected to stop before you rejoin, d due soon.\nStop in: f from fuel level, "
                                   "* from the field or plan, h from past results.")
         holder = QtWidgets.QWidget()
@@ -512,6 +561,39 @@ class MainWindow(QtWidgets.QMainWindow):
         holder.setMaximumWidth(620)
         lay.addWidget(holder, 2)
         return w
+
+    def _show_pit_opts(self, on):
+        self._set("pit_opts", bool(on))
+        self.pit_opts.setVisible(bool(on))
+
+    def _fill_relative(self, me, cars, L, t_ref, team):
+        ahead, behind = analysis.relative(me, cars, L, t_ref)
+        # five rows either side, so that your own row never moves
+        rows = [None] * (5 - len(ahead)) + ahead + [(me, 0.0, 0)] + behind + [None] * (5 - len(behind))
+        t = self.rel_table
+        t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            vals, col, bg = [""] * 7, FG, None
+            if r is not None:
+                c, g, lap = r
+                mine = c.id == me.id
+                pos = 1 + sum(1 for x in cars if x.klass == c.klass and x.place < c.place)
+                vals = ["-" if mine else f"{g:+.1f}", f"{c.label}" + ("  P" if c.in_lane else ""), c.code, c.klass,
+                        f"P{pos}", fmt_time(c.last_lap if c.last_lap > 0 else None),
+                        "" if mine or lap == 0 else f"{lap:+d}"]
+                col = "#0b0e12" if mine else ("#ffffff" if c.id in team else self.colour(c.klass))
+                bg = "#ffd60a" if mine else None
+            for j, v in enumerate(vals):
+                it = QtWidgets.QTableWidgetItem(v)
+                shade = col
+                if j == 6 and v:
+                    shade = "#ff6b6b" if v.startswith("+") else "#4cc2ff"
+                it.setForeground(QtGui.QColor(shade))
+                if bg:
+                    it.setBackground(QtGui.QColor(bg))
+                if r is not None:
+                    it.setToolTip(f"{r[0].driver}, {r[0].team}")
+                t.setItem(i, j, it)
 
     def _set_pit_view(self, key):
         """Ring, live track map or both on the Pit wall tab."""
@@ -551,7 +633,24 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(self.xl_log)
         return box
 
+    def _name_teams(self, snap):
+        """Custom teams by the name their owner gave them, from the results of the sessions before this one."""
+        if self._teams is None or self._teams[0] != (snap.session.track, snap.session.session):
+            teams = self._teams = ((snap.session.track, snap.session.session), {})
+            folder = RX.folder_from_telemetry(self.s.get("lmu_dir"))
+
+            def read():                              # in the background: these files can be large
+                try:
+                    teams[1].update(RX.custom_teams(folder))
+                except Exception as e:
+                    print("custom team names:", e)
+            threading.Thread(target=read, daemon=True).start()
+        for c in snap.cars:
+            if c.custom:
+                c.team = self._teams[1].get(c.driver, c.team)
+
     def _add_event(self, ev):
+        self.hub.place_lap(ev)
         live = self.excel.connected and self.s["excel_live"]
         ev.status = "queued" if live else ("not written" if not self.excel.connected else "live write off")
         if live:
@@ -607,11 +706,41 @@ class MainWindow(QtWidgets.QMainWindow):
             return set()
         return {c.id for c in snap.cars if t in c.team.lower() or t in c.vehicle.lower()}
 
+    def _choose_car(self, cid):
+        self.car_choice = cid
+        self._choice = None                          # its driver and vehicle are read at the next snapshot
+        self._choice_lost = False
+        self._moved = False
+
+    def _chosen(self, snap):
+        """The car picked by hand. LMU can hand out new ids between sessions or when a car joins again, so the
+        driver decides first; the same id and vehicle under another name is a driver change."""
+        here = next((c for c in snap.cars if c.id == self.car_choice), None)
+        if self._choice is None:
+            c = here
+        else:
+            driver, vehicle = self._choice
+            same = [c for c in snap.cars if driver and c.driver == driver]
+            c = (here if here in same else same[0] if len(same) == 1 else None)
+            if c is None and here is not None and here.vehicle == vehicle:
+                c = here
+        if c is not None:
+            if c.id != self.car_choice:
+                self.car_choice = c.id
+                self._moved = True
+            self._choice = (c.driver, c.vehicle)
+        return c
+
     def _resolve_car(self, snap):
         """Engineered car: manual pick, else the player car, else telemetry's player, else team match."""
         by_id = {c.id: c for c in snap.cars}
-        if self.car_choice is not None and self.car_choice in by_id:
-            return by_id[self.car_choice], "manual"
+        if self.car_choice is not None:
+            c = self._chosen(snap)
+            self._choice_lost = c is None
+            if c is not None:
+                return c, "manual"
+            if not any(x.is_player for x in snap.cars):
+                return None, "the car you chose is not here"     # better no car than somebody else's data
         pl = next((c for c in snap.cars if c.is_player), None)
         if pl is not None:
             return pl, "player car"
@@ -624,6 +753,8 @@ class MainWindow(QtWidgets.QMainWindow):
         return None, "none"
 
     def step(self):
+        if self.watchdog is not None:
+            self.watchdog.beat()
         snap = self.source.poll()
         self.tick += 1
         if not self._ws_decided:
@@ -633,11 +764,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 self.ws.setCurrentWidget(self.live_ws if snap is not None else self.an_ws)
         if snap is None:
             self.status.setText(f"{self.source.name}: {self.source.status}")
+            self.ses_badge.hide()
             if self.tick % 30 == 0:
                 self._live_flag()
             return
         self._live_seen = time.time()
         self.snap = snap
+        self._name_teams(snap)
         if snap.session.track != self.track:
             self._track_changed(snap)
         if snap.session.session != self._ses_id:
@@ -661,13 +794,15 @@ class MainWindow(QtWidgets.QMainWindow):
             self.n_losses = n
             self._save_profile()
         me, how = self._resolve_car(snap)
-        if me is not None and (self.me is None or self.me.id != me.id):
+        if me is not None and (self.me is None or self.me.id != me.id or self._moved):
+            self._moved = False
             self.health.reset()
             self.line.reset()
         self.me, self.how = me, how
         own = None
         if me is not None:
             own = snap.telem(me.id) or sources.own_from_scoring(me, snap.session.et)
+            self.hub.estimate_fuel(own)
             self.health.update(own.et, own.ch, me.speed > 8 and not me.in_lane)
             self.laps.update(snap.session.et, me, own)
             events = self.line.update(time.time(), me, own)
@@ -681,6 +816,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self.tick % 3 == 0:
             self._update_status(snap, me, own)
             self._update_cursor()
+            self._update_live_values(me, own)
         if self.tick % 6 == 0:
             self._update_pit(snap, me)
         if self.tick % 15 == 0 and self.ws.currentWidget() is self.live_ws:
@@ -730,10 +866,17 @@ class MainWindow(QtWidgets.QMainWindow):
         channels.reset_scales()                     # VE and SoC scales are found again for each session
         self.tracker.class_prior = {}
         if not self.headless:
-            try:
-                self.tracker.class_prior = RX.priors_for(self.track, L, RX.folder_from_telemetry(self.s.get("lmu_dir")))
-            except Exception as e:                    # the results folder is optional
-                print("results files:", e)
+            track, folder = self.track, RX.folder_from_telemetry(self.s.get("lmu_dir"))
+
+            def read():                              # in the background: there can be a hundred of these files
+                try:
+                    found = RX.priors_for(track, L, folder)
+                except Exception as e:                # the results folder is optional
+                    print("results files:", e)
+                    return
+                if self.track == track:
+                    self.tracker.class_prior = found
+            threading.Thread(target=read, daemon=True).start()
         self.n_losses = 0
         self._ref_loaded_for = None
         self._draw_corners()
@@ -774,11 +917,16 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_combo(self, snap):
         items = sorted(((c.klass, int(c.number) if c.number.isdigit() else 999, c.id,
-                         f"#{c.number} {c.team} ({c.klass}) {c.driver}") for c in snap.cars))
-        if self.car_combo.count() - 1 == len(items) and all(
-                self.car_combo.itemData(i + 1) == it[2] for i, it in enumerate(items)):
+                         f"{c.label} {c.team} ({c.klass}) {c.driver}") for c in snap.cars))
+        if self._choice_lost and self._choice:          # keep the pick on show, so that it is clear it still stands
+            items.append(("", 0, self.car_choice, f"{self._choice[0]} (not in this session)"))
+        if self.car_combo.currentData() == self.car_choice and self.car_combo.count() - 1 == len(items) and all(
+                self.car_combo.itemData(i + 1) == it[2] and self.car_combo.itemText(i + 1) == it[3]
+                for i, it in enumerate(items)):
             return
-        cur = self.car_combo.currentData()
+        if self.car_combo.view().isVisible():           # not under the user's mouse
+            return
+        cur = self.car_choice
         self.car_combo.blockSignals(True)
         self.car_combo.clear()
         self.car_combo.addItem("Automatic", None)
@@ -789,6 +937,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _update_status(self, snap, me, own):
         s = snap.session
+        self._show_session(s.kind)
         txt = [self.source.name, s.track, PHASES.get(s.phase, str(s.phase))]
         left = s.time_remaining if s.time_remaining > 0 else max(0, s.end_et - s.et)
         if left > 0:
@@ -797,10 +946,58 @@ class MainWindow(QtWidgets.QMainWindow):
         if me is None:
             txt.append("no car selected: pick one, or set the team name")
         else:
-            txt.append(f"#{me.number} {me.driver} P{me.place} lap {me.laps + 1} ({self.how})")
+            txt.append(f"{me.label} {me.driver} P{me.place} lap {me.laps + 1} ({self.how})")
+            if own is not None and own.source == "telemetry":
+                if own.fuel is not None:
+                    txt.append(f"fuel {own.fuel:.1f} L" + (" est." if own.fuel_est else ""))
+                if own.ve:
+                    txt.append(f"VE {own.ve:.0f} %")
+            if me.n_penalties:
+                txt.append(f"{me.n_penalties} PENALT{'Y' if me.n_penalties == 1 else 'IES'} TO SERVE")
             if own is not None and own.source != "telemetry":
                 txt.append("no telemetry for this car: reduced view")
         self.status.setText("   |   ".join(txt))
+
+    def _show_session(self, kind):
+        self.ses_badge.show()
+        if self.ses_badge.text() != kind.upper():
+            self.ses_badge.setText(kind.upper())
+            bg, fg = SESSION_COL[kind]
+            self.ses_badge.setStyleSheet(f"background:{bg}; color:{fg}; font-size:15px; font-weight:bold; "
+                                         "padding:6px 16px; border-radius:3px;")
+
+    @staticmethod
+    def _live_txt(key, v):
+        if v is None or v != v:
+            return "-"
+        if key == "delta":
+            return f"{v:+.2f}"
+        return f"{v:.0f}" if key in ("gear", "rpm", "throttle", "brake", "speed") or abs(v) >= 100 else f"{v:.1f}"
+
+    def _update_live_values(self, me, own):
+        """The car's figures this instant: over each trace, and large at the top of the panel."""
+        if me is None or own is None or self.ws.currentWidget() is not self.live_ws \
+                or self.live_ws.currentIndex() != 0:
+            return
+        ch = dict(own.ch, delta=self.laps.delta)
+        if own.source != "telemetry":
+            ch.setdefault("speed", own.speed * 3.6)
+        for p, head, chans in self._plot_vals:
+            vals = "".join(
+                f"&nbsp;&nbsp;&nbsp;<span style='color:{col}'>"
+                + (f"{channels.CHANNELS[k][0]} " if len(chans) > 1 else "")
+                + f"<b style='font-size:12pt'>{self._live_txt(k, ch.get(k))}</b></span>" for k, col in chans)
+            p.titleLabel.item.setHtml(f"<span style='font-size:9pt'>{head}{vals}</span>")
+        gear = ch.get("gear")
+        items = [("SPEED", self._live_txt("speed", ch.get("speed")), FG),
+                 ("GEAR", "-" if gear is None else {0: "N", -1: "R"}.get(int(gear), str(int(gear))), P_PURPLE),
+                 ("RPM", self._live_txt("rpm", ch.get("rpm")), P_AMBER),
+                 ("THROTTLE", self._live_txt("throttle", ch.get("throttle")), P_GREEN),
+                 ("BRAKE", self._live_txt("brake", ch.get("brake")), P_RED)]
+        cells = "".join(f"<td width='20%'><span style='color:{DIM}; font-size:10px;'>{n}</span><br><span style='"
+                        f"font-family:Consolas,monospace; font-size:22px; font-weight:bold; color:{c};'>{v}</span></td>"
+                        for n, v, c in items)
+        self.live_lbl.setText(f"<table width='100%' cellspacing='0' cellpadding='0'><tr>{cells}</tr></table>")
 
     def _update_cursor(self):
         for c in getattr(self, "cursors", []):
@@ -896,7 +1093,7 @@ class MainWindow(QtWidgets.QMainWindow):
             best_txt = (val(fmt_time(cb["time"]), P_PURPLE) + cap(f" car, {sources.driver_code(cb['driver'])}")
                         if cb else val("-", DIM))
         strip([("LAP", val(me.laps + 1)),
-               ("STINT", val(lr.laps[-1]["stint"] if lr.laps else me.n_stops + 1)),
+               ("STINT", val(lr.laps[-1]["stint"] if lr.laps else max(0, me.n_stops - self.hub.plan.pen_ticks()) + 1)),
                ("LAST", val(fmt_time(me.last_lap if me.last_lap > 0 else None))),
                ("BEST", best_txt),
                ("DELTA", val(fnum(dl, "{:+.2f}"), dcol))])
@@ -910,7 +1107,7 @@ class MainWindow(QtWidgets.QMainWindow):
         (fpl, fcur), (vpl, vcur) = lr.per_lap("fuel_used"), lr.per_lap("ve_used")
         section("FUEL AND ENERGY")
         f_frac = (o.fuel / o.fuel_cap) if (o.fuel is not None and o.fuel_cap) else None
-        gauge("FUEL", fnum(o.fuel, "{:.1f}"), f" / {fnum(o.fuel_cap, '{:.0f}')} L", f_frac,
+        gauge("FUEL (EST.)" if o.fuel_est else "FUEL", fnum(o.fuel, "{:.1f}"), f" / {fnum(o.fuel_cap, '{:.0f}')} L", f_frac,
               P_AMBER if (f_frac is not None and f_frac < 0.15) else P_ACC,
               fnum(fpl, "{:.2f}"), "L/lap", fnum(o.fuel / fpl if (fpl and o.fuel) else None, "{:.1f}"), not fcur)
         if o.ve is not None and alive("ve"):
@@ -922,13 +1119,18 @@ class MainWindow(QtWidgets.QMainWindow):
             out.append(f"<tr><td colspan='5' style='padding-top:4px;'>{cap('BATTERY')}&nbsp;&nbsp;"
                        f"{val(fnum(o.soc, '{:.1f}'), size=18)}{val(' %', DIM, 11, False)}</td></tr>")
             out.append(f"<tr><td colspan='5'>{bar(o.soc / 100.0, P_PURPLE)}</td></tr>")
-        if any(alive(k) for k in ("tc", "abs", "motor_map", "bias")):
-            section("DRIVER AIDS")
+        section("DRIVER AIDS")
+        lamp = lambda k, col: val("ON", col) if ch.get(k) else val("off", DIM, 15, False)
+        if "tc" in ch:
             strip([("TC", val(f"{ch.get('tc', 0):.0f}")), ("SLIP", val(f"{ch.get('tc_slip', 0):.0f}")),
                    ("CUT", val(f"{ch.get('tc_cut', 0):.0f}")), ("ABS", val(f"{ch.get('abs', 0):.0f}")),
                    ("MAP", val(f"{ch.get('motor_map', 0):.0f}"))])
             strip([("BRAKE BIAS", val(fnum(ch.get("bias"), "{:.1f}")) + val(" % front", DIM, 11, False)),
-                   ("MIGRATION", val(f"{ch.get('migration', 0):.0f}"))])
+                   ("MIGRATION", val(f"{ch.get('migration', 0):.0f}")),
+                   ("TC NOW", lamp("tc_active", P_AMBER)), ("ABS NOW", lamp("abs_active", P_RED))])
+        else:
+            strip([("TC NOW", lamp("tc_active", P_AMBER)), ("ABS NOW", lamp("abs_active", P_RED))])
+            out.append(f"<tr><td colspan='5'>{cap('LMU does not send the settings of another driver&rsquo;s car')}</td></tr>")
         if o.tyre_t or o.tyre_p:
             section("TYRES", f"   {o.compound_f} / {o.compound_r}")
             hdr = "".join(f"<td align='right' style='color:{DIM}; font-size:11px; font-weight:bold;'>{w}</td>"
@@ -999,8 +1201,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.track_lbl.setText(f"Outline {tm.coverage() * 100:.0f}%, {len(tm.corners)} corners"
                                + (" (from track file)" if tm.corners_from_file else " (auto)")
                                + (f", pit entry {tm.pit_entry():.0f} m" if tm.pit_entry() is not None else ""))
-        ox, oz, _ok = tm.outline()
-        mapkw = dict(L=snap.session.track_len, outline_x=ox, outline_z=oz, coverage=tm.coverage(), cars=snap.cars,
+        n_seen = float(tm.n.sum())
+        if getattr(self, "_outline", None) is None or self._outline[0] != (tm.name, n_seen, tm.z_sign_found()):
+            self._outline = ((tm.name, n_seen, tm.z_sign_found()), tm.outline())
+        ox, oz, _ok = self._outline[1]
+        cars = [c for c in snap.cars if (me is not None and c.id == me.id) or not analysis.retired(c)]
+        flags = LT.sector_flags(snap, tm.corners)
+        mapkw = dict(L=snap.session.track_len, outline_x=ox, outline_z=oz, coverage=tm.coverage(), cars=cars, flags=flags,
                      colour=self.colour, team_ids=self._team_ids(snap), all_classes=self.s["ring_all"],
                      sectors=tm.sectors(), corners=tm.corners, pit_entry=tm.pit_entry(), pit_exit=tm.pit_exit(),
                      z_sign=tm.z_sign)
@@ -1025,7 +1232,7 @@ class MainWindow(QtWidgets.QMainWindow):
             P_left = max(0.0, P - spent)
         else:
             spent, P_left = 0.0, P
-        rj = analysis.predict_rejoin(me, snap.cars, L, t_ref, P_left, self.tracker, self.s["assume_due"],
+        rj = analysis.predict_rejoin(me, cars, L, t_ref, P_left, self.tracker, self.s["assume_due"],
                                      snap.session.et, self.s["window"], p_full=P)
         pe = tm.pit_entry()
         if pe is None and me.pit_lap_dist > 0:
@@ -1035,18 +1242,20 @@ class MainWindow(QtWidgets.QMainWindow):
         if bp is not None and bp[1] > 0:
             last_call = None                    # Last Call only on the planned in lap
         team = self._team_ids(snap) | {me.id}
-        self.ring.set_state(L=L, me=me, rj=rj, t_ref=t_ref, cars=snap.cars, colour=self.colour, team_ids=team,
+        self.ring.set_state(L=L, me=me, rj=rj, t_ref=t_ref, cars=cars, flags=flags, colour=self.colour, team_ids=team,
                             all_classes=self.s["ring_all"], window=self.s["window"], marker_s=self.s["marker_s"],
                             sectors=tm.sectors(), corners=tm.corners, pit_entry=pe, pit_exit=tm.pit_exit(),
                             last_call=None if in_stop else last_call, in_stop=in_stop)
         if self.live_map.isVisible():
             mapkw["team_ids"] = team
+            if self.ring.isVisible():
+                mapkw["flags"] = None       # already on the ring beside it
             self.live_map.set_state(**mapkw, me=me, rj=rj, t_ref=t_ref, window=self.s["window"],
                                     last_call=None if in_stop else last_call)
         d = rj.lost
         if in_stop:
             self.headline.setText(
-                f"<b>#{me.number} {me.driver}</b>: <span style='color:#f5a524'><b>IN PIT</b></span>, "
+                f"<b>{me.label} {me.driver}</b>: <span style='color:#f5a524'><b>IN PIT</b></span>, "
                 f"rejoins <b>P{rj.place_class_after}</b> in class, P{rj.place_overall_after} overall. "
                 f"{P_left:.1f} s of the {P:.1f} s stop still to come ({spent:.1f} s lost so far)")
         else:
@@ -1058,17 +1267,25 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 lead = f"plan: box lap {bp[0]}, in {bp[1]} lap{'s' if bp[1] != 1 else ''}. Boxing now would rejoin"
             self.headline.setText(
-                f"<b>#{me.number} {me.driver}</b>: {lead} <b>P{rj.place_class_after}</b> in class "
+                f"<b>{me.label} {me.driver}</b>: {lead} <b>P{rj.place_class_after}</b> in class "
                 f"({'no change' if d == 0 else f'{d:+d}'}), P{rj.place_overall_after} overall. "
                 f"Stop loss {P:.1f} s, ref lap {fmt_time(t_ref)}"
                 + (f", last call in {to_call:.0f} s" if to_call is not None else ""))
-        rows = [r for r in rj.all_rows if self.s["other_classes"] or r[0].klass == me.klass]
-        rows = sorted(rows, key=lambda r: -r[1])
+        if in_stop and me.in_garage:
+            self.headline.setText(f"<b>{me.label} {me.driver}</b>: in the garage")
+        self._fill_relative(me, cars, L, t_ref, team)
+        # your class by race position; the other classes, whole laps away in the race, by where they are on the road
+        road = [(c, analysis.road_gap(c, rj.ghost_dist, L, t_ref), analysis.road_gap(c, me.lap_dist, L, t_ref),
+                 "P" if c.in_lane else "") for c in cars if c.klass != me.klass]
+        near = sorted((r for r in road if self.s["other_classes"] and abs(r[1]) <= 20.0), key=lambda r: abs(r[1]))[:8]
+        rows = sorted([r for r in rj.all_rows if r[0].klass == me.klass] + near, key=lambda r: -r[1])
         # everything inside the window, and always the nearest four either side
         ahead = [r for r in rows if r[1] > 0]
         behind = [r for r in rows if r[1] <= 0]
         lim = self.s["window"] * 2.5
-        rows = [r for r in ahead if r[1] <= lim or r in ahead[-4:]] + [r for r in behind if -r[1] <= lim or r in behind[:4]]
+        mine = [[r for r in s if r[0].klass == me.klass] for s in (ahead, behind)]
+        keep = {r[0].id for r in near} | {r[0].id for r in mine[0][-4:] + mine[1][:4]}
+        rows = [r for r in ahead + behind if abs(r[1]) <= lim or r[0].id in keep]
         you = (None, 0.0, 0.0, "")
         out, placed = [], False
         for r in rows:
@@ -1084,7 +1301,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, r in enumerate(out):
             c = r[0]
             if c is None:
-                vals = [f"P{rj.place_class_after}", f"#{me.number} YOU", me.code, "rejoin", f"{r[2]:+.1f}", "-", "-"]
+                vals = [f"P{rj.place_class_after}", f"{me.label} YOU", me.code, "rejoin", f"{r[2]:+.1f}", "-", "-"]
                 col = "#ffd60a"
             else:
                 pos = pos_after.get(c.id)
@@ -1094,7 +1311,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     stop = "?"
                 else:
                     stop = f"{wdw[1]:+.1f} laps" + (" f" if wdw[2] == "fuel" else (" *" if wdw[2] in ("default", "field", "field first") else (" h" if wdw[2] == "history" else "")))
-                vals = [f"P{pos}" if pos else c.klass, f"#{c.number}" + (f"  {r[3]}" if r[3] else ""), c.code,
+                vals = [f"P{pos}" if pos else {"Hypercar": "HY"}.get(c.klass, c.klass.replace("LM", "", 1) if c.klass == "LMGT3" else c.klass), f"{c.label}" + (f"  {r[3]}" if r[3] else ""), c.code,
                         f"{r[1]:+.1f}", f"{r[2]:+.1f}", "-" if stn is None else str(stn), stop]
                 col = self.colour(c.klass)
                 if c.id in team:

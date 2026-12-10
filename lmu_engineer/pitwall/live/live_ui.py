@@ -6,6 +6,8 @@ from typing import Callable, Optional
 from pyqtgraph.Qt import QtCore, QtGui, QtWidgets
 
 from pitwall.live import live_timing as LT
+from pitwall.live.pit_analysis import retired
+from pitwall.live.ring import draw_flags
 
 BG, PANEL, FG, DIM = "#0b0e12", "#171c23", "#e8edf2", "#7d8794"
 GHOST = "#ffd60a"
@@ -176,22 +178,29 @@ class LiveMap(QtWidgets.QWidget):
                 if st.get("all_classes") or me is None or c.klass == me.klass or c.id in team_ids]
         cars.sort(key=lambda c: (me is not None and c.id == me.id, c.id in team_ids))
         for c in cars:
-            if c.in_garage or c.finish_status in (2, 3):
+            if retired(c) and not (me is not None and c.id == me.id):
                 continue
             q = to(c.pos[0], c.pos[1] * zs)
             mine = me is not None and c.id == me.id
-            r = 8.0 if mine else (6.5 if c.id in team_ids else 5.5)
+            r = 13.0 if mine else (6.5 if c.id in team_ids else 5.5)
+            if mine:                                    # dark casing, then white inside a yellow ring
+                p.setPen(QtGui.QPen(QtGui.QColor("#0b0e12"), 8))
+                p.drawEllipse(q, r, r)
             p.setPen(QtGui.QPen(QtGui.QColor(GHOST if mine else ("#ffffff" if c.id in team_ids else BG)),
-                                2.5 if mine else 1.5))
-            p.setBrush(QtGui.QColor(colour(c.klass)))
+                                4.5 if mine else 1.5))
+            p.setBrush(QtGui.QColor("#ffffff" if mine else colour(c.klass)))
             p.drawEllipse(q, r, r)
-            if mine or c.id in team_ids or me is None or c.klass == me.klass:
-                text(QtCore.QPointF(q.x() + r + 11, q.y() - r - 4), c.number or str(c.id),
-                     "#ffffff" if (mine or c.id in team_ids) else "#c9d1da", 8, mine)
-            tip = f"#{c.number} {c.driver} ({c.klass})\n{c.team}  P{c.place}"
+            if mine:
+                text(q, c.short, "#0b0e12", 7, True)
+                text(QtCore.QPointF(q.x() + r + 28, q.y() - r - 8), "YOU", "#0b0e12", 10, True, fill=GHOST)
+            elif c.id in team_ids or me is None or c.klass == me.klass:
+                text(QtCore.QPointF(q.x() + r + 11, q.y() - r - 4), c.short,
+                     "#ffffff" if c.id in team_ids else "#c9d1da", 8)
+            tip = f"{c.label} {c.driver} ({c.klass})\n{c.team}  P{c.place}"
             if c.in_lane:
                 tip += "\nin the pit lane"
             self._pts.append((q, tip))
+        draw_flags(p, st.get("flags"), me, L, st.get("t_ref") or 0.0)
 
 
 # ====================================================================== timing screen
@@ -203,6 +212,7 @@ class TimingTab(QtWidgets.QWidget):
     def __init__(self, colour: Callable):
         super().__init__()
         self.colour = colour
+        self._race = True                        # columns laid out for a race
         lay = QtWidgets.QVBoxLayout(self)
         top = QtWidgets.QHBoxLayout()
         top.addWidget(QtWidgets.QLabel("Class"))
@@ -228,7 +238,8 @@ class TimingTab(QtWidgets.QWidget):
         hh.setStretchLastSection(True)           # spare width after the status column, not inside the table
         lay.addWidget(self.table, 1)
         self.table.setToolTip("Purple: class best. Green: personal best. Grey: previous lap. Red: time deleted.\n"
-                              "Gap: to the class leader. Int: to the car ahead in class.\nSectors fill in as each "
+                              "Race: in race order. Gap: to the class leader. Int: to the car ahead in class.\n"
+                              "Practice and qualifying: by fastest lap.\nSectors fill in as each "
                               "is completed; until then the previous lap's time shows dimmed.\nStatus: PIT in the "
                               "pit lane, OUT out lap, STOP stopped on track, GAR in the garage.")
 
@@ -245,13 +256,22 @@ class TimingTab(QtWidgets.QWidget):
                 self.klass.addItem(k, k)
         rows = board.rows(snap, klass)
         t = self.table
+        race = snap.session.is_race
+        if race != self._race:                   # practice and qualifying: fastest laps, no gaps
+            self._race = race
+            gap, last, best = (self.COLS.index(x) for x in ("Gap", "Last lap", "Best lap"))
+            for j in (gap, gap + 1):
+                t.setColumnHidden(j, not race)
+            hh = t.horizontalHeader()
+            first = min(hh.visualIndex(last), hh.visualIndex(best))
+            hh.moveSection(hh.visualIndex(last if race else best), first)
         t.setRowCount(len(rows))
         for i, r in enumerate(rows):
             c = r.car
             mine = me is not None and c.id == me.id
             team = c.id in team_ids
             base = "#ffd60a" if mine else ("#ffffff" if team else FG)
-            vals = [(str(r.pos), base), (c.number, self.colour(c.klass)), (c.team, base), (c.driver, base),
+            vals = [(str(r.pos), base), (c.short, self.colour(c.klass)), (c.team, base), (c.driver, base),
                     (str(c.laps), base), (r.gap, base), (r.interval, base),
                     (r.last, STATE_COL[r.last_state]), (r.best, STATE_COL[r.best_state])]
             vals += [(txt, STATE_COL[stt]) for txt, stt in r.sectors]
@@ -340,8 +360,11 @@ class RaceControlTab(QtWidgets.QWidget):
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QtWidgets.QHeaderView.ResizeToContents)
+        # fixed widths: fitting them to the contents measured every row again for each cell written, which
+        # froze the window for seconds at a time once a race had a few hundred events
+        for j, wide in enumerate((110, 150)):
+            hh.setSectionResizeMode(j, QtWidgets.QHeaderView.Interactive)
+            self.table.setColumnWidth(j, wide)
         hh.setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
         lay.addWidget(self.table, 1)
         self.table.setToolTip(
@@ -378,8 +401,21 @@ class RaceControlTab(QtWidgets.QWidget):
             return
         evs = [e for e in reversed(self.rc.events) if self._keep(e)][:500]
         self._shown = len(self.rc.events)
+        self.table.setUpdatesEnabled(False)
+        self.table.model().blockSignals(True)      # one repaint at the end, not one for each cell
+        try:
+            self._fill(evs)
+        finally:
+            self.table.model().blockSignals(False)
+            self.table.setUpdatesEnabled(True)
+        self.table.viewport().update()
+
+    def _fill(self, evs):
         t = self.table
-        t.setRowCount(len(evs))
+        if t.rowCount() != len(evs):
+            t.model().blockSignals(False)          # the view has to hear of rows coming and going
+            t.setRowCount(len(evs))
+            t.model().blockSignals(True)
         for i, e in enumerate(evs):
             mine = e.car is not None and (e.car.id in self.team_ids or (self.me is not None and e.car.id == self.me.id))
             col = KIND_COL.get(e.kind, FG)

@@ -188,10 +188,21 @@ class TimingBoard:
             return GREEN
         return NORMAL
 
+    def best(self, c) -> Optional[float]:
+        """The car's fastest lap: the game's own figure, else the best counted lap seen here."""
+        if c.best_lap and c.best_lap > 0:
+            return c.best_lap
+        ct = self.cars.get(c.id)
+        return ct.pb_lap if ct is not None else None
+
     def rows(self, snap, klass: Optional[str] = None) -> List[Row]:
-        """Timing rows for one class (or every car when klass is None), in class order."""
+        """Timing rows for one class (or every car when klass is None): in race order with gaps in a race,
+        by fastest lap without them in any other session."""
+        race = snap.session.is_race
         cars = [c for c in snap.cars if klass is None or c.klass == klass]
         cars.sort(key=lambda c: (c.place if c.place > 0 else 999))
+        if not race:                             # no time set yet: last, in the game's order
+            cars.sort(key=lambda c: self.best(c) or math.inf)
         L = snap.session.track_len or 1.0
         out = []
         lead_by_class: Dict[str, object] = {}
@@ -202,8 +213,8 @@ class TimingBoard:
             lead = lead_by_class.setdefault(c.klass, c)
             prev = prev_by_class.get(c.klass)
             pos = pos_by_class[c.klass] = pos_by_class.get(c.klass, 0) + 1
-            gap = "" if c is lead else self.gap(c, lead, snap.session.et, L)
-            interval = "" if prev is None else self.gap(c, prev, snap.session.et, L)
+            gap = "" if c is lead or not race else self.gap(c, lead, snap.session.et, L)
+            interval = "" if prev is None or not race else self.gap(c, prev, snap.session.et, L)
             prev_by_class[c.klass] = c
             cb = self._cb(c.klass)
             cbl = self.class_best_lap.get(c.klass)
@@ -222,8 +233,10 @@ class TimingBoard:
             else:
                 last_state = self._state(ct.last_lap if ct.last_lap > 0 else None, ct.pb_lap,
                                          cbl[0] if cbl else None)
-            best_state = PURPLE if (cbl and ct.pb_lap is not None and ct.pb_lap <= cbl[0] + 1e-6) else NORMAL
-            out.append(Row(c, pos, gap, interval, fmt_lap(ct.last_lap), last_state, fmt_lap(ct.pb_lap), best_state,
+            best = ct.pb_lap if race else self.best(c)
+            fastest = best is not None and ((cbl is not None and best <= cbl[0] + 1e-6) if race else pos == 1)
+            best_state = PURPLE if fastest else NORMAL
+            out.append(Row(c, pos, gap, interval, fmt_lap(ct.last_lap), last_state, fmt_lap(best), best_state,
                            secs, _status(c, ct)))
         return out
 
@@ -242,6 +255,33 @@ def _status(c, ct: CarTiming) -> str:
     if ct.out_lap:
         return "OUT"
     return ""
+
+
+@dataclass
+class SectorFlag:
+    sector: int               # 1 to 3
+    yellow: bool
+    corner: str = ""          # nearest corner to the car in trouble, or the corners of the sector
+    car: object = None        # the car in trouble, when one can be seen
+    dist: float = 0.0         # its place on the lap, m
+
+
+def sector_flags(snap, corners, SLOW=16.0) -> List[SectorFlag]:
+    """The state of each sector, and for a yellow one the corner nearest the slowest car in it."""
+    ses, L = snap.session, snap.session.track_len or 1.0
+    out = []
+    for i, yellow in enumerate(ses.sector_flags):
+        f = SectorFlag(i + 1, bool(yellow) or ses.phase == 6)
+        if f.yellow:
+            slow = [c for c in snap.cars if c.sector == f.sector and c.speed < SLOW and not c.in_lane
+                    and not c.in_garage and c.finish_status == 0]
+            if slow:
+                f.car = min(slow, key=lambda c: c.speed)
+                f.dist = f.car.lap_dist
+                if corners:
+                    f.corner = min(corners, key=lambda k: abs((k[0] - f.dist + L / 2) % L - L / 2))[1]
+        out.append(f)
+    return out
 
 
 # One colour per kind of race event, for LIVE race control and the results files in ANALYSIS alike
@@ -447,4 +487,4 @@ def _nth(n: int) -> str:
 
 
 def _who(c) -> str:
-    return f"#{c.number} {c.driver}" if c.number else c.driver
+    return f"{c.label} {c.driver}"

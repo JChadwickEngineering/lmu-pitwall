@@ -90,7 +90,8 @@ class Stint:
         return self.laps
 
     def fuel_l(self, tank=0.0):
-        if self.fuel_start is not None:
+        stand_in = tank and self.fuel_start is not None and abs(self.fuel_start - tank / 2) < 0.005
+        if self.fuel_start is not None and not stand_in:      # half a tank to the drop is LMU's stand-in
             return self.fuel_start
         if self.fuel_ratio and self.ve is not None:
             return self.fuel_ratio * self.ve
@@ -119,6 +120,7 @@ class StintCalc:
     limit: str = ""                 # "fuel" or "VE"
     target: Optional[float] = None  # per racing-or-distance lap of the limiting quantity
     target_unit: str = ""
+    target_ve: Optional[float] = None    # VE per lap that makes the stint's VE last its laps, %
     burn_fuel: Optional[float] = None    # measured this stint
     burn_ve: Optional[float] = None
     laps_fuel: Optional[float] = None    # distance laps the energy allows
@@ -162,6 +164,7 @@ class Live:
     ve: Optional[float]
     in_lane: bool = False
     out_lap: bool = False      # the current lap is the out lap
+    owed_s: float = 0.0        # time that penalties still to be served will cost
 
 
 @dataclass
@@ -190,6 +193,7 @@ class Plan:
         self.setup_current = ""
         self.setup_compared = ""
         self.stops: List[dict] = []        # own stops observed: stationary, fuel added, tyres, driver change
+        self.penalties: List[dict] = []    # served: kind (DT, SG), stint (1-based), lap, stationary, lost, ticks
         self.path = None
         self.dirty = False
 
@@ -241,7 +245,8 @@ class Plan:
                 "created": self.created,
                 "settings": self.settings, "sources": self.sources,
                 "stints": [asdict(s) for s in self.stints], "laps": [asdict(x) for x in self.laps],
-                "setup_current": self.setup_current, "setup_compared": self.setup_compared, "stops": self.stops}
+                "setup_current": self.setup_current, "setup_compared": self.setup_compared, "stops": self.stops,
+                "penalties": self.penalties}
 
     @classmethod
     def from_json(cls, j):
@@ -255,6 +260,7 @@ class Plan:
         p.laps = [Lap(**x) for x in j.get("laps", [])]
         p.setup_current, p.setup_compared = j.get("setup_current", ""), j.get("setup_compared", "")
         p.stops = list(j.get("stops", []))
+        p.penalties = list(j.get("penalties", []))
         return p
 
     def save(self, path=None):
@@ -288,6 +294,62 @@ class Plan:
         p.setup_current, p.setup_compared = self.setup_current, self.setup_compared
         return p
 
+    # ------------------------------------------------------------------ penalties
+    def pen_ticks(self):
+        """How many of the game's count of the car's pit stops were penalties."""
+        return sum(int(x.get("ticks") or 0) for x in self.penalties)
+
+    def stop_was_penalty(self, i):
+        """Stint i (0-based) began with a penalty, not a stop: join it to the one before. True if it did."""
+        if not 0 < i < len(self.stints) or (self.stints[i].started_et is None and not self.stint_laps(i)):
+            return False
+        s, prev = self.stints[i], self.stints[i - 1]
+        still = s.stationary_s or 0.0
+        kind = "SG" if still >= 1.0 else "DT"
+        # the game counts a stop-and-go as a stop but not a drive-through, and the lap log follows the game:
+        # in a file that took drive-throughs for stops the laps are numbered that many stints behind
+        started = sum(1 for k, x in enumerate(self.stints) if k == 0 or x.started_et is not None)
+        dts = sum(1 for x in self.stints[1:i + 1] if x.stationary_s is not None and x.stationary_s < 1.0)
+        behind = min(dts, max(0, started - max((x.stint for x in self.laps), default=started)))
+        lap = None
+        if kind == "SG" or not behind:
+            j = i - behind                     # the lap log's 0-based number for this stint
+            before, after = self.stint_laps(j - 1), self.stint_laps(j)
+            if before:
+                lap = before[-1].lap
+                if before[-1].kind.endswith("IN"):
+                    before[-1].kind, before[-1].note = before[-1].kind[:-2].rstrip("/"), before[-1].note or "penalty"
+            if after and after[0].kind.startswith("OUT"):
+                after[0].kind, after[0].note = after[0].kind[3:].lstrip("/"), after[0].note or "penalty"
+            for x in self.laps:
+                if x.stint > j:
+                    x.stint -= 1
+        else:
+            same = self.stint_laps(i - 1)      # one stint already: only its in and out laps are wrong
+            for x, y in zip(same, same[1:]):
+                if x.kind == "IN" and y.kind == "OUT":
+                    x.kind, y.kind, lap = "", "", x.lap
+                    x.note, y.note = x.note or "penalty", y.note or "penalty"
+                    break
+        self.penalties.append({"kind": kind, "stint": i, "lost": s.stop_s, "lap": lap, "stationary": still,
+                               "ticks": 1 if kind == "SG" else 0})
+        for x in self.penalties[:-1]:
+            if x.get("stint", 0) > i:
+                x["stint"] -= 1
+        self.stops = [x for x in self.stops if x.get("stint") != i + 1]
+        for x in self.stops:
+            if x.get("stint", 0) > i + 1:
+                x["stint"] -= 1
+        prev.locked, prev.ended_et = s.locked, s.ended_et
+        del self.stints[i]
+        for k, x in enumerate(self.stints):
+            if x.locked:
+                x.laps_done = sum(1 for y in self.stint_laps(k) if not y.kind)
+        if not prev.locked:
+            prev.laps_done = None
+        self.dirty = True
+        return True
+
     # ------------------------------------------------------------------ lap log
     def add_lap(self, lap: Lap):
         self.laps.append(lap)
@@ -312,12 +374,13 @@ class Plan:
         for x in self.laps:
             c = LapCalc()
             racing = not x.kind and x.time is not None
-            if racing:
+            fuel, fuel_prev = self._real_fuel(x), self._real_fuel(prev)
+            if not x.kind:                     # a lap with no time, an invalid one, was still driven
                 count[x.stint] = count.get(x.stint, 0) + 1
                 c.stint_lap = count[x.stint]
             same = prev is not None and prev.stint == x.stint and prev.lap == x.lap - 1
-            if same and x.fuel is not None and prev.fuel is not None and prev.fuel - x.fuel >= 0:
-                c.fuel_used = prev.fuel - x.fuel
+            if same and fuel is not None and fuel_prev is not None and fuel_prev - fuel >= 0:
+                c.fuel_used = fuel_prev - fuel
             if same and x.ve is not None and prev.ve is not None and prev.ve - x.ve >= 0:
                 c.ve_used = prev.ve - x.ve
             c.auto_counted = racing and x.stint in med and x.time <= med[x.stint] * slow
@@ -339,15 +402,22 @@ class Plan:
                 if st.laps and c.stint_lap is not None:
                     c.laps_to_go = st.laps - c.stint_lap
                 if c.stint_lap and st.laps:
-                    if fuel0 and x.fuel is not None and fuel0 - x.fuel > 0:
+                    if fuel0 and fuel is not None and fuel0 - fuel > 0:
                         dist = self._dist_into(x)
-                        c.fuel_proj = dist * fuel0 / (fuel0 - x.fuel) - (st.laps + self._inout(x.stint - 1))
+                        c.fuel_proj = dist * fuel0 / (fuel0 - fuel) - (st.laps + self._inout(x.stint - 1))
                     if st.ve and x.ve is not None and st.ve - x.ve > 0:
                         dist = self._dist_into(x)
                         c.ve_proj = dist * st.ve / (st.ve - x.ve) - (st.laps + self._inout(x.stint - 1))
             out.append(c)
             prev = x
         return out
+
+    def _real_fuel(self, x):
+        """A lap's fuel, None when it is LMU's stand-in for another driver's car: half a tank to the drop."""
+        if x is None or x.fuel is None:
+            return None
+        tank = self.get("tank_l") or 0.0
+        return None if (tank and not x.manual and abs(x.fuel - tank / 2) < 0.005) else x.fuel
 
     def _dist_into(self, x):
         """Line crossings since the stint started (out lap included)."""
@@ -447,6 +517,8 @@ class Plan:
                 r.limit = "VE"
             laps = s.racing()
             dist = (laps or 0) + r.inout
+            if laps and s.ve:
+                r.target_ve = s.ve / dist
             if laps:
                 if r.limit == "VE" and s.ve:
                     r.target, r.target_unit = s.ve / dist, "%/lap"
@@ -458,6 +530,8 @@ class Plan:
                 if r.stint_time and deg and not r.avg_lap:
                     # planned stint: each lap slower than the last by the compound's trend
                     r.stint_time += deg * dist * (dist - 1) / 2.0
+                if r.stint_time:                        # penalties served in it lengthen the stint
+                    r.stint_time += sum(x.get("lost") or 0.0 for x in self.penalties if x.get("stint") == i + 1)
                 r.stop_s = self.stop_time(i) if i > 0 else 0.0
                 if s.locked and s.started_et is not None and s.ended_et is not None:
                     r.start, r.end = s.started_et, s.ended_et
@@ -587,7 +661,7 @@ class Plan:
         # line crossings still reachable on what is in the car now
         cap0 = energy_laps(live.fuel, live.ve)
         cap0 = math.floor(cap0 + live.frac) if math.isfinite(cap0) else 10 ** 6
-        remaining = dur - live.now
+        remaining = dur - live.now - live.owed_s
         if remaining <= 0:
             return None
 
@@ -640,7 +714,15 @@ class Plan:
                 diff += cut
             if diff != 0:
                 continue
-            if n_after > 0 and x[-1] < 3:          # a final stint of under one racing lap: drop a stop instead
+            # a final stint of under one racing lap: hand it laps from the stints before
+            for k in range(len(x) - 2, -1, -1):
+                if x[-1] >= 3:
+                    break
+                give = min(3 - x[-1], x[k] - (1 if k == 0 else 2), caps[-1] - x[-1])
+                if give > 0:
+                    x[k] -= give
+                    x[-1] += give
+            if n_after > 0 and x[-1] < 3:
                 continue
             best = (n_after, x, total)
             break
@@ -722,8 +804,11 @@ class Plan:
         start_lap = 0
         if i > 0:
             outs = [x.lap for x in self.laps if x.stint == i + 1 and x.kind.startswith("OUT")]
+            ins = [x.lap for x in self.laps if x.stint == i and "IN" in x.kind]
             if outs:
                 start_lap = outs[0] - 1
+            elif ins:                          # it came in, whatever lap the plan had it stopping on
+                start_lap = ins[-1]
             else:
                 prev = self.box_lap(i - 1)
                 if prev is None:
@@ -758,6 +843,7 @@ class StopObserver:
         tel = own is not None and own.source == "telemetry"
         if lane and not self.prev_lane:
             self.cur = {"entry_et": et, "stationary": 0.0, "driver_in": me.driver,
+                        "pen_in": getattr(me, "n_penalties", 0),
                         "fuel_in": own.fuel if tel else None, "ve_in": own.ve if tel else None,
                         "wear_in": list(own.tyre_wear) if (tel and own.tyre_wear) else None,
                         "compound_in": (own.compound_f, own.compound_r) if tel else None}
@@ -773,7 +859,8 @@ class StopObserver:
         if not lane and self.prev_lane and self.cur is not None:
             c = self.cur
             c["exit_et"] = et
-            c["driver_out"] = me.driver
+            c["driver_out"], c["pen_out"] = me.driver, getattr(me, "n_penalties", 0)
+            c["fuel_est"] = bool(tel and getattr(own, "fuel_est", False))
             c["driver_change"] = bool(c["driver_in"] and me.driver and me.driver != c["driver_in"])
             if c.get("fuel_in") is not None and c.get("fuel_out") is not None:
                 c["fuel_added"] = max(0.0, c["fuel_out"] - c["fuel_in"])
@@ -789,12 +876,46 @@ class StopObserver:
         return done
 
 
+def penalty_kind(stop):
+    """"DT", "SG" or "" (a real stop) for a finished StopObserver stop.
+
+    Nothing may be done to the car while it serves a penalty. With nothing seen done, it was a drive-through
+    if it never stood still, and a stop-and-go if the game's count of penalties owed went down, or the car
+    stood for the ten seconds a stop-and-go takes and is known to have taken no energy."""
+    ve0, ve1 = stop.get("ve_in"), stop.get("ve_out")
+    known = ve0 is not None and ve1 is not None
+    if (stop.get("fuel_added") or 0.0) > 0.5 or (known and ve1 > ve0 + 0.5) or any(stop.get("corners") or []) \
+            or stop.get("compound_changed") or stop.get("driver_change"):
+        return ""
+    still = stop.get("stationary", 0.0)
+    if still < 1.0:
+        return "DT"
+    if (stop.get("pen_out") or 0) < (stop.get("pen_in") or 0) or (known and 9.0 <= still <= 11.5):
+        return "SG"
+    return ""
+
+
+def same_driver(planned, name):
+    """The plan's short name ("Martin") for the driver the game calls by a full one ("martin hollywood")."""
+    a, b = (planned or "").lower().split(), (name or "").lower().split()
+    return bool(a and b) and (a == b or set(a) <= set(b) or set(b) <= set(a))
+
+
+def race_clock(et, end_et, duration, green_et=None):
+    """Seconds of racing done. The game's clock also counts the wait and formation lap before the green, so
+    it is set back by the part of the session that is not race."""
+    pre = (end_et - duration) if (duration and 0 < end_et < 100 * 3600) else -1.0
+    if not 0.0 <= pre <= 900.0:
+        pre = green_et or 0.0
+    return max(0.0, et - pre)
+
+
 def measured_stop_settings(stops, refuel_rate=None):
     """Refuel rate, tyre change and driver change times from the engineered car's own stops."""
     out = {}
     rates = [s["fuel_added"] / s["stationary"] for s in stops
              if s.get("fuel_added", 0) > 5 and s.get("stationary", 0) > 2 and not s.get("driver_change")
-             and not any(s.get("corners") or [])]
+             and not s.get("fuel_est") and not any(s.get("corners") or [])]
     if rates:
         out["refuel_lps"] = median(rates)
     rate = out.get("refuel_lps") or refuel_rate

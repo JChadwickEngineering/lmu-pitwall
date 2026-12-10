@@ -6,6 +6,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the lmu_engineer folder, for pitwall
 
 from pitwall.live import live_timing as LT
+from pitwall.live import pit_analysis as A
 from pitwall.game import sources
 from pitwall.game.sources import Car, Session, Snapshot
 
@@ -171,6 +172,94 @@ def check_ve_scale():
     channels.reset_scales()
 
 
+def check_fastest_laps():
+    """Practice and qualifying rank by fastest lap with no gaps; a race goes back to race order."""
+    cars = [car(1, place=1, laps=3, best_lap=0.0, lap_dist=90.0, last_lap=95.0), car(2, place=2, laps=3, best_lap=91.0),
+            car(3, place=3, laps=3, best_lap=89.5), car(4, "LMP2", place=4, laps=3, best_lap=85.0)]
+    b = LT.TimingBoard()
+    s = snap(300.0, cars)
+    b.update(s)
+    for session, kind in ((1, "practice"), (5, "qualifying"), (9, "warm-up")):
+        s.session.session = session
+        assert s.session.kind == kind
+        rows = b.rows(s)
+        assert [r.car.id for r in rows] == [4, 3, 2, 1] and [r.pos for r in rows] == [1, 1, 2, 3], rows
+        assert all(r.gap == "" and r.interval == "" for r in rows)
+        assert [r.best for r in rows] == ["1:25.000", "1:29.500", "1:31.000", "-"]
+        assert [r.best_state for r in rows] == [LT.PURPLE, LT.PURPLE, LT.NORMAL, LT.NORMAL]
+    s.session.session = 10
+    rows = b.rows(s)
+    assert s.session.kind == "race" and [r.car.id for r in rows] == [1, 2, 3, 4] and rows[1].gap
+    print("fastest laps ok")
+
+
+def check_traffic():
+    """The relative table, retired cars and the sector flags with the nearest corner."""
+    L = 5000.0
+    me = car(1, laps=20, lap_dist=2500.0, speed=60.0)
+    gt3 = car(2, "LMGT3", laps=17, lap_dist=2600.0, speed=60.0)          # just ahead, three laps down
+    leader = car(3, laps=20, lap_dist=4950.0, speed=60.0)
+    lapping = car(4, laps=21, lap_dist=2400.0, speed=60.0)               # just behind, about to lap me
+    out = car(5, laps=20, lap_dist=2510.0, finish_status=2)
+    gar = car(6, laps=20, lap_dist=2490.0, in_garage=True)
+    ahead, behind = A.relative(me, [me, gt3, leader, lapping, out, gar], L, 100.0)
+    assert [r[0].id for r in ahead] == [3, 2] and [r[0].id for r in behind] == [4]
+    assert abs(ahead[-1][1] - 2.0) < 1e-6 and ahead[-1][2] == -3 and behind[0][2] == 1
+    assert abs(A.road_gap(car(7, lap_dist=50.0), 4950.0, L, 100.0) - 2.0) < 1e-6      # across the line
+    stopped = car(8, lap_dist=2950.0, sector=2, speed=0.0)
+    s = snap(100.0, [me, stopped, car(9, lap_dist=3000.0, sector=2, speed=0.0, finish_status=2)], (0, 1, 0))
+    fl = LT.sector_flags(s, [(400.0, "T1"), (2900.0, "T6"), (4000.0, "T8")])
+    assert [f.yellow for f in fl] == [False, True, False] and fl[1].corner == "T6" and fl[1].car.id == 8
+    s.session.phase = 6
+    assert all(f.yellow for f in LT.sector_flags(s, []))
+    print("traffic ok")
+
+
+def check_outline():
+    """A noisy learned outline comes out smooth, and Watkins Glen has its eleven official turns."""
+    import numpy as np
+    from pitwall.live import track as T
+    import tempfile
+    tm = T.TrackModel(tempfile.mkdtemp())
+    tm.load("Watkins Glen International", 5454.87)
+    assert [lab for _d, lab in tm.corners if lab != "BS"] == [f"T{i}" for i in range(1, 12)]
+    tm.L = 5000.0
+    a = np.linspace(0, 2 * np.pi, T.BINS, endpoint=False)
+    r = 5000.0 / (2 * np.pi)
+    tm.sx, tm.sz, tm.n = r * np.cos(a), r * np.sin(a), np.ones(T.BINS)
+    tm.sx[100] += 60.0
+    tm.sx[500:503] += 25.0
+    x, z, _ok = tm.outline()
+    off = np.abs(np.hypot(x, z) - r)
+    assert off.max() < 4.0, off.max()
+    print("outline ok")
+
+
+def check_race_control_speed():
+    """A long race's events: one more must not hold the window up (it took seconds past 500 rows)."""
+    import time
+    from pyqtgraph.Qt import QtWidgets
+    from pitwall.live.live_ui import RaceControlTab
+    qa = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    rc, w = LT.RaceControl(), RaceControlTab()
+    w.resize(1400, 900)
+    w.show()
+    add = lambda: rc.events.append(LT.Event(len(rc.events) * 5.0, "offtrack", f"event {len(rc.events)}"))
+    for _ in range(700):
+        add()
+    w.refresh(rc, None, None, set())
+    qa.processEvents()
+    t = time.time()
+    for _ in range(5):
+        add()
+        w.refresh(rc, None, None, set())
+        qa.processEvents()
+    assert time.time() - t < 2.0, time.time() - t
+    assert w.table.rowCount() == 500 and w.table.item(0, 2).text() == "event 704"
+    w.close()
+    print("race control speed ok")
+
+
 def check_race_control():
     rc = LT.RaceControl()
     b = LT.TimingBoard()
@@ -229,12 +318,16 @@ def check_orientation():
 if __name__ == "__main__":
     check_timing()
     check_gaps()
+    check_fastest_laps()
+    check_traffic()
+    check_outline()
     check_sector_flag_values()
     check_ve_scale()
     check_off_track()
     check_results_xml()
     check_weather()
     check_race_control()
+    check_race_control_speed()
     check_orientation()
     check_mock()
     print("all live checks passed")

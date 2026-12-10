@@ -11,7 +11,37 @@ from statistics import median
 
 import numpy as np
 
+from pitwall import paths
+
 BINS = 1100
+
+
+def official_turns(name, L):
+    """[(lap distance, label)] of a circuit's numbered turns from circuits.json, or []."""
+    def key(s):
+        return "".join(ch for ch in (s or "").lower() if ch.isalnum())
+    try:
+        with open(paths.resource("circuits.json"), encoding="utf-8") as f:
+            for c in json.load(f).get("circuits", []):
+                if key(name) in [key(n) for n in c.get("names", [])] and abs(float(c.get("L", 0)) - L) < 150:
+                    return [(float(t[0]), str(t[1])) for t in c.get("turns", [])]
+    except Exception:
+        pass
+    return []
+
+
+def _roll(a, w):
+    """Windows of w values round a closed lap, one row per place in the window."""
+    h = w // 2
+    return np.stack([np.roll(a, k) for k in range(-h, h + 1)])
+
+
+def _median(a, w):
+    return np.median(_roll(a, w), axis=0)
+
+
+def _smooth(a, w):
+    return _roll(a, w).mean(axis=0)
 
 
 class TrackModel:
@@ -42,9 +72,15 @@ class TrackModel:
         safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in self.name).strip()
         return os.path.join(self.folder, f"{safe}.json")
 
+    def _official(self):
+        turns = official_turns(self.name, self.L)
+        if turns:
+            self.corners, self.corners_from_file = turns, True
+
     def load(self, name, L):
         self.name, self.L = name, L or 1.0
         self._clear()
+        self._official()
         try:
             with open(self._path()) as f:
                 j = json.load(f)
@@ -63,6 +99,8 @@ class TrackModel:
         if j.get("lat") and len(j["lat"]) == BINS:
             self.slat = np.array(j["lat"], float) * self.n
         turns = j.get("turns")
+        if self.corners_from_file and not j.get("turns_checked"):
+            turns = None                       # official numbers, and nobody has said the file's are better
         if turns:
             self.corners = [(float(t["dist"]), str(t["label"])) for t in turns if t.get("label")]
             self.corners_from_file = True      # keep saved labels stable so edits stick
@@ -92,7 +130,7 @@ class TrackModel:
             "turns_note": "Edit labels to match the official circuit map. Delete a row to drop a kink; "
                           "set turns_checked to true once done.",
             "turns_checked": prev.get("turns_checked", False),
-            "turns": prev.get("turns") or [{"label": lab, "dist": round(d, 1)} for d, lab in self.corners],
+            "turns": (prev.get("turns") if prev.get("turns_checked") or not self.corners_from_file else None) or [{"label": lab, "dist": round(d, 1)} for d, lab in self.corners],
         }
         with open(self._path(), "w") as f:
             json.dump(out, f, indent=1)
@@ -103,7 +141,8 @@ class TrackModel:
         L = self.L
         for c in snap.cars:
             p = self._prev.get(c.id)
-            if not c.in_lane and c.speed > 15 and 0 <= c.lap_dist < L:
+            on_road = not c.track_edge or abs(c.path_lat) <= abs(c.track_edge)   # off the road bends the outline
+            if not c.in_lane and not c.in_garage and on_road and c.speed > 15 and 0 <= c.lap_dist < L:
                 b = int(c.lap_dist / L * BINS) % BINS
                 if self.n[b] < 50:
                     self.sx[b] += c.pos[0]
@@ -182,6 +221,18 @@ class TrackModel:
         z = np.where(ok, self.sz / np.maximum(self.n, 1), np.nan)
         x = np.interp(idx, idx[ok], x[ok], period=BINS)
         z = np.interp(idx, idx[ok], z[ok], period=BINS)
+        # few cars drive the middle of the road, so a lap of averages wanders and has spikes where one went
+        # wide: take the odd ones out, then move each place back across the road by how far off centre they ran
+        x, z = _median(x, 9), _median(z, 9)
+        zs = self.z_sign_found()
+        if zs is not None:
+            tx, tz = np.gradient(_smooth(x, 9)), np.gradient(_smooth(z, 9)) * zs
+            t = np.maximum(np.hypot(tx, tz), 1e-6)
+            lat = np.interp(idx, idx[ok], np.clip(self.lat_mean()[ok], -15.0, 15.0), period=BINS)
+            lat = _smooth(_median(lat, 15), 9)
+            x, z = x - lat * tz / t, z + lat * tx / t * zs
+        for _ in range(2):
+            x, z = _smooth(x, 5), _smooth(z, 5)
         return x, z, ok
 
     def detect_corners(self, min_radius=320.0, min_sep=70.0):

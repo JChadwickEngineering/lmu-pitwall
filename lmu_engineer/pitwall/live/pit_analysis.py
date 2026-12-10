@@ -42,6 +42,10 @@ class CarHist:
     lane_this_lap: bool = False
     stationary: float = 0.0         # time stood still in the pit lane during the current stop
     last_et: float = 0.0
+    klass: str = ""
+    entry_laps: int = 0             # laps done when it came into the pit lane
+    garaged: bool = False           # was put in its garage during this visit to the pit lane
+    pen_in: int = 0                # penalties owed on entering the pit lane
 
     def ref_lap(self):
         return _clean_median(list(self.lap_times))
@@ -81,7 +85,7 @@ class StintTracker:
             lane = c.in_lane
             h = self.hist.get(c.id)
             if h is None:
-                h = CarHist(in_lane=lane, last_laps=c.laps)
+                h = CarHist(in_lane=lane, last_laps=c.laps, klass=c.klass)
                 if c.n_stops == 0:
                     h.stint_start, h.stint_known = 0, True
                 else:
@@ -103,26 +107,33 @@ class StintTracker:
                 h.stationary += max(0.0, et - h.last_et)
             h.last_et = et
             if lane and not h.in_lane:
-                h.entry_et, h.entry_dist = et, c.lap_dist
-                h.stationary = 0.0
-                if h.stint_known:
-                    n_laps = max(1, c.laps - h.stint_start)
-                    if h.stint_start == 0 and h.first_len is None:
-                        h.first_len = n_laps
-                    else:
-                        h.stint_lengths.append(n_laps)
-            elif h.in_lane and not lane:
-                h.stops_seen += 1
+                h.entry_et, h.entry_dist, h.entry_laps = et, c.lap_dist, c.laps
+                h.stationary, h.garaged, h.pen_in = 0.0, False, getattr(c, "n_penalties", 0)
+            if c.in_garage:
+                h.entry_et, h.garaged = 0.0, True   # put back in the garage, not driven: no lane time to measure
+            if h.in_lane and not lane:
+                # a drive-through or a stop-and-go is a penalty: the stint carries on
+                served = getattr(c, "n_penalties", 0) < h.pen_in and h.stationary < 45.0
+                stopped = h.garaged or (h.stationary >= 1.0 and not served)
                 ref = h.ref_lap()
                 if ref and h.entry_et > 0:
                     frac = ((c.lap_dist - h.entry_dist) % L) / L
                     loss = (et - h.entry_et) - frac * ref
                     if 5.0 < loss < 180.0:
-                        self.losses.setdefault(c.klass, []).append(loss)
+                        if stopped:
+                            self.losses.setdefault(c.klass, []).append(loss)
                         if loss - h.stationary > 3.0:      # a drive-through is all lane loss
                             self.lane_losses.setdefault(c.klass, []).append(loss - h.stationary)
-                h.stint_start, h.stint_known = c.laps, True
-                h.frac_at_line = None          # refuelled: start burn tracking afresh
+                if stopped:
+                    h.stops_seen += 1
+                    if h.stint_known and not h.garaged:
+                        n_laps = max(1, h.entry_laps - h.stint_start)
+                        if h.stint_start == 0 and h.first_len is None:
+                            h.first_len = n_laps
+                        else:
+                            h.stint_lengths.append(n_laps)
+                    h.stint_start, h.stint_known = c.laps, True
+                h.frac_at_line = None          # may have refuelled: start burn tracking afresh
             h.in_lane = lane
 
     def observed_loss(self, klass):
@@ -148,16 +159,25 @@ class StintTracker:
         h = self.hist.get(car.id)
         dflt = self.default_stint.get(car.klass) or self.default_stint.get("*")
         if h is not None and h.stops_seen == 0 and car.n_stops == 0:        # opening stint
-            firsts = [hh.first_len for hh in self.hist.values() if hh.first_len]
+            firsts = self._full([hh.first_len for hh in self.hist.values()
+                                 if hh.first_len and hh.klass == car.klass])
             if firsts:
                 return median(firsts), "field first"
             return self._history(car.klass, dflt)
-        if h is not None and h.stint_lengths:
-            return median(h.stint_lengths[-3:]), "car"
-        pool = [x for hh in self.hist.values() for x in hh.stint_lengths]
+        # every full stint of the class, so that a stop for damage, a penalty or a splash is left out
+        pool = self._full([x for hh in self.hist.values() if hh.klass == car.klass
+                           for x in hh.stint_lengths + ([hh.first_len] if hh.first_len else [])])
+        own = [x for x in (h.stint_lengths[-3:] if h is not None else []) if pool and x >= 0.6 * max(pool)]
+        if own:
+            return median(own), "car"
         if pool:
             return median(pool), "field"
         return self._history(car.klass, dflt)
+
+    @staticmethod
+    def _full(lengths):
+        """Stints run to the end of the tank: those at least 60% as long as the longest."""
+        return [x for x in lengths if x >= 0.6 * max(lengths)]
 
     def _history(self, klass, dflt):
         """Before anything is seen this session: a stint typed in (the setting or the planner) wins, else the
@@ -202,6 +222,8 @@ class StintTracker:
         if typ is None:
             return None
         target = h.stint_start + typ + pit_frac
+        if target < now - 1.5:
+            return None                        # it has run well past the estimate, so the estimate is wrong
         return target, target - now, src
 
     def pit_loss_so_far(self, car: Car, et: float, L: float, lap_s: float) -> float:
@@ -294,6 +316,30 @@ def predict_rejoin(me: Car, cars: List[Car], L: float, t_ref: float, p: float,
                   after_class - now_class, me.klass, rows)
 
 
+def retired(c) -> bool:
+    """Out of the race (or not in it): retired, disqualified or parked in its garage."""
+    return c.finish_status in (2, 3) or c.in_garage
+
+
+def road_gap(c, dist, L, t_ref):
+    """Seconds on the road from a point on the lap to a car, + ahead, whatever lap either is on."""
+    return (((c.lap_dist - dist) + L / 2) % L - L / 2) / L * t_ref
+
+
+def relative(me: Car, cars: List[Car], L: float, t_ref: float, n: int = 5):
+    """The cars nearest on the road: [(car, seconds + ahead, laps + ahead of me)], furthest ahead first."""
+    out = []
+    for c in cars:
+        if c.id == me.id or retired(c):
+            continue
+        g = road_gap(c, me.lap_dist, L, t_ref)
+        laps = (c.laps + c.lap_dist / L) - (me.laps + me.lap_dist / L) - g / t_ref
+        out.append((c, g, int(round(laps))))
+    out.sort(key=lambda r: -r[1])
+    ahead = [r for r in out if r[1] > 0][-n:]
+    return ahead, [r for r in out if r[1] <= 0][:n]
+
+
 # ----------------------------------------------------------------------------- lap recording
 
 REF_DRIVER, REF_CAR, REF_SAVED = "driver", "car", "saved"
@@ -311,6 +357,7 @@ class LapRecorder:
     def __init__(self):
         self.saved = None                      # reference loaded from disk
         self.ref_mode = REF_DRIVER
+        self.pen_ticks = 0                     # penalties the game has counted among the car's stops
         self.reset(5000.0)
 
     def reset(self, track_len):
@@ -396,7 +443,7 @@ class LapRecorder:
             self.lap_start_et = own.lap_start_et
             self.fuel_start, self.ve_start = own.fuel, own.ve
             self.base_dist, self.base_et, self.last_sc = me.lap_dist, own.et, me.lap_dist
-            self.stint = me.n_stops + 1
+            self.stint = max(0, me.n_stops - self.pen_ticks) + 1
         if own.lap_number != self.lap_number:
             self._finish_lap(own)
             self.lap_number = own.lap_number
@@ -404,9 +451,10 @@ class LapRecorder:
             self.base_dist, self.base_et = 0.0, own.lap_start_et
             self.fuel_start, self.ve_start = own.fuel, own.ve
             self.pit_this_lap = me.in_lane
-            self.stint = me.n_stops + 1
+            self.stint = max(0, me.n_stops - self.pen_ticks) + 1
             self._clear()
-        pred = self.base_dist + own.speed * (own.et - self.base_et)
+        # scoring comes at 5 Hz: past a second without it the car is stood still (garage, grid, box)
+        pred = self.base_dist + own.speed * min(max(own.et - self.base_et, 0.0), 1.0)
         if self.last_sc is None or me.lap_dist != self.last_sc:
             self.last_sc = me.lap_dist
             if abs(me.lap_dist - pred) < 0.3 * L or own.et - self.last_accept_et > 3.0:
@@ -515,6 +563,7 @@ class LapEvent:
     stint: int
     driver: str
     row: Optional[int] = None        # Laptimes row once written to Excel
+    invalid: bool = False            # the game gave it no time, so this one was worked out
     status: str = ""                 # "queued", "not written", "sheet full" ...
 
 
@@ -527,6 +576,7 @@ class LineLogger:
     """
 
     def __init__(self):
+        self.pen_ticks = 0             # penalties the game has counted among the car's stops
         self.reset()
 
     def reset(self):
@@ -538,6 +588,7 @@ class LineLogger:
         self.stops_at_start = 0
         self.pending = None
         self.prev_last = None
+        self.lap_start = None
         self.entry_levels = None       # (fuel, VE, driver) when the car entered the pit lane
         self.lap_driver = ""
 
@@ -550,12 +601,14 @@ class LineLogger:
     def update(self, wall: float, me: Car, own: Optional[Own]) -> List[LapEvent]:
         out = []
         lane = me.in_lane
+        n_stops = max(0, me.n_stops - self.pen_ticks)
         if me.id != self.car_id:
             self.reset()
             self.car_id, self.laps = me.id, me.laps
             self.started_in_lane = self.was_in_lane = lane
-            self.stops_at_start, self.prev_last = me.n_stops, me.last_lap
+            self.stops_at_start, self.prev_last = n_stops, me.last_lap
             self.lap_driver = me.driver
+            self.lap_start = getattr(me, "lap_start_et", 0.0)
             return out
         if not self.lap_driver:
             self.lap_driver = me.driver
@@ -565,9 +618,12 @@ class LineLogger:
             # the stop may happen before the line, so keep what the car came in with
             self.entry_levels = (fuel, ve, self.lap_driver)
         self.was_in_lane = lane
+        if me.laps > self.laps and me.in_garage:  # the game counts a return to the garage as a lap
+            self.laps = me.laps
+            self.started_in_lane, self.entered_lane, self.entry_levels = True, False, None
         if me.laps > self.laps:
             if self.pending is not None:          # previous one never got its time
-                out.append(self._finish(self.pending, None))
+                out.append(self._finish(self.pending, self.pending["clock"]))
             if self.started_in_lane:
                 kind = "OUT/IN" if self.entered_lane else "OUT"
             else:
@@ -576,14 +632,15 @@ class LineLogger:
             if kind == "IN" and self.entry_levels is not None:
                 fuel, ve, driver = self.entry_levels
             # an out lap belongs to the stint that starts with it; n_stops may tick at the stop
-            stint = (me.n_stops if kind.startswith("OUT") else self.stops_at_start) + 1
+            stint = (n_stops if kind.startswith("OUT") else self.stops_at_start) + 1
             self.pending = dict(lap=me.laps, fuel=fuel, ve=ve, kind=kind, stint=stint,
-                                driver=driver or me.driver, wall=wall, last_before=self.prev_last)
+                                driver=driver or me.driver, wall=wall, last_before=self.prev_last,
+                                clock=self._clock(me))
             self.laps = me.laps
             self.started_in_lane = lane
             self.entered_lane = False
             self.entry_levels = None
-            self.stops_at_start = me.n_stops
+            self.stops_at_start = n_stops
             self.lap_driver = me.driver
         elif me.laps < self.laps:                 # session reset: nothing carries over
             self.reset()
@@ -593,9 +650,27 @@ class LineLogger:
             if me.last_lap > 0 and me.last_lap != p["last_before"]:
                 out.append(self._finish(p, me.last_lap))
             elif wall - p["wall"] > 2.0:
-                out.append(self._finish(p, me.last_lap if me.last_lap > 0 else None))
+                # an invalid lap is given no time: work it out from when it and the next one began
+                t = p["clock"] or (me.last_lap if me.last_lap > 0 else None)
+                out.append(self._finish(p, t))
+                out[-1].invalid = not me.last_lap > 0
         self.prev_last = me.last_lap
         return out
+
+    def _clock(self, me):
+        """Seconds between the last two starts of a lap, None when there was only one."""
+        start = getattr(me, "lap_start_et", 0.0)
+        was, self.lap_start = self.lap_start, start
+        return start - was if was is not None and was > 0 and 20.0 < start - was < 1200.0 else None
+
+    def drove_through(self):
+        """The visit to the pit lane just ended was a penalty: the stint and its laps carry on."""
+        if self.entry_levels is None:          # crossed the line in the lane: the lap under way began there
+            self.started_in_lane = False
+            if self.pending is not None:
+                self.pending["kind"] = "OUT" if self.pending["kind"].startswith("OUT") else ""
+        self.entered_lane = False
+        self.entry_levels = None
 
     def _finish(self, p, t):
         self.pending = None

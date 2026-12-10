@@ -123,6 +123,23 @@
       ]
     },
     {
+      "names": ["Watkins Glen International", "Watkins Glen"], "L": 5455, "sectors": [2166.4, 3521.8],
+      "turns": [
+        [330, "T1", "The 90"],
+        [725, "T2", "Esses"],
+        [965, "T3", "Esses"],
+        [1225, "T4", "Esses"],
+        [1960, "BS", "Bus Stop"],
+        [2310, "T5", "Carousel"],
+        [2800, "T6", "Laces"],
+        [3290, "T7", "Toe"],
+        [3990, "T8", "Heel"],
+        [4325, "T9", ""],
+        [4745, "T10", ""],
+        [5040, "T11", ""]
+      ]
+    },
+    {
       "names": ["Fuji Speedway"], "L": 4516, "sectors": [1866.5, 2996.3],
       "turns": [
         [740, "T1", "TGR corner"],
