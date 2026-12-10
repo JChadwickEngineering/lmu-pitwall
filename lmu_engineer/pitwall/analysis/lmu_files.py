@@ -333,6 +333,7 @@ class LmuFile:
             "type_name": meta.get("SessionType") or TYPE_NAMES.get(name.get("type", ""), "?"),
             "start": name.get("start") or meta.get("RecordingTime", ""),
             "car": meta.get("CarName", ""), "klass": meta.get("CarClass", ""), "driver": meta.get("DriverName", ""),
+            "recorded_by": meta.get("RecordedBy", ""),
             "weather": meta.get("WeatherConditions", ""), "session_time": meta.get("SessionTime", ""),
             "t_first": t_first, "t_last": t_last, "L": round(L, 1), "origin": origin, "sector_d": sector_d,
             "laps": laps, "runs": runs, "setup": setup, "has_trace": True, "has_field": False,

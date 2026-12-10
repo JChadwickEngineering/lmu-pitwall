@@ -135,6 +135,12 @@ Sessions tab) and only records what LMU leaves out: the field (positions, gaps, 
 the team car. An LMU file and a tool recording of the same session are matched by track and start time
 and shown as one session.
 
+When somebody else drives the engineered car, the tool also records its telemetry as a `.duckdb` in LMU's own
+layout (20 Hz, shown as *recorded live*). It is written out every few seconds to `userdata/sessions/live/`, and
+moved to the telemetry folder when the session ends or the app closes; after a crash, at the next start. REC in
+the top bar shows it is running. Channels the game does not send for another driver's car are left out, and
+fuel is worked out from virtual energy.
+
 - **Sessions**: every session with filters (track, car, type) and its runs.
   - Tick *Race reference* on a run to use it for race planning (below).
   - *Keep* copies the LMU file into `sessions/kept/`, so it survives LMU clearing its folder.

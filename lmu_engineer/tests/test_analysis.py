@@ -290,6 +290,91 @@ def check_geometry():
     print("track geometry ok")
 
 
+def check_live_recording(tmp):
+    """The engineered car's live telemetry, written as one of LMU's own files and read back."""
+    import time
+    from pitwall.game import sources, telemetry_file as TF
+    work, save = os.path.join(tmp, "work"), os.path.join(tmp, "saved")
+    os.makedirs(save)
+    LT, v = 1000.0, 50.0                      # 20 s laps at 180 km/h
+    TF.FLUSH_S = 0.0                          # write every sample's worth: the joins must not show
+
+    def drive(w, t0, t1, pits=(), player=False, lost=(), flag=1e9):
+        for i in range(int((t1 - t0) * 30)):
+            et = t0 + i / 30.0
+            if any(a <= et < b for a, b in lost):
+                continue
+            prog = v * (et - t0)
+            lap, d = int(prog // LT), prog % LT
+            set_ = int(et * 5) / 5.0          # the timing data moves five times a second
+            sp = v * max(set_ - t0, 0.0)
+            done = int(sp // LT)
+            lane = any(a <= et < b for a, b in pits)
+            a = sp / LT * 2 * math.pi
+            fin = int(set_ >= flag)
+            c = sources.Car(id=7, driver="Ann Other", vehicle="Team #7:LM", klass="LMGT3", place=1, laps=done,
+                            lap_dist=sp % LT, in_pits=lane, pit_state=0, n_stops=0,
+                            last_lap=-1.0 if done == 3 else 20.0, best_lap=20.0, gap_leader=0.0, speed=v,
+                            is_player=player, pos=(100 * math.cos(a), 100 * math.sin(a)), finish_status=fin,
+                            lap_start_et=t0 + done * 20.0, sector=1 + int(sp % LT / LT * 3), last_s1=6.5, last_s2=13.0)
+            ses = sources.Session(track="Test Layout", session=10, et=set_, end_et=0, max_laps=0, track_len=LT, phase=5,
+                                  yellow=0, rain=0.0, track_temp=30.0, ambient_temp=20.0, num_vehicles=1)
+            lap = min(lap, int(v * (flag - t0) // LT) - 1) if fin else lap      # its lap count stops at the flag
+            ch = {"speed": v * 3.6, "throttle": d / 10.0, "brake": 0.0, "gear": 4 + lap % 2, "rpm": 0.0,
+                  "ve": 100.0 - prog / 500.0, "steer": 5.0, "tyre_t_FL": None, "susp_FL": 0.0}
+            own = sources.Own(et=et, lap_number=lap + 1, lap_start_et=t0 + lap * 20.0, speed=v, ch=ch, ve=ch["ve"],
+                              pos=(100 * math.cos(prog / LT * 2 * math.pi), 100 * math.sin(prog / LT * 2 * math.pi)))
+            if et > t0 + 70:
+                own.ch["fuel"] = 50.0          # a channel that starts late
+            w.update(SimpleNamespace(session=ses, wall=1796900000.0 + et), c, own)
+
+    w = TF.TelemetryWriter(work, lambda: save, save, venue=lambda t: "Test Venue")
+    drive(w, 100.0, 221.0, pits=[(99, 103)], lost=[(150.0, 152.5)], flag=220.0)
+    assert w.recording
+    w.close()
+    assert os.listdir(work) == [] and w.messages.get().startswith("Telemetry saved"), os.listdir(work)
+    path, = [os.path.join(save, n) for n in os.listdir(save)]
+    assert lmu_files.parse_name(path)["type"] == "R", path
+    f = lmu_files.LmuFile(path, os.path.join(tmp, "cache2"))
+    s = f.summarise()
+    assert (s["track"], s["layout"], s["klass"], s["driver"]) == ("Test Venue", "Test Layout", "GT3", "Ann Other")
+    assert [x["n"] for x in s["laps"]][:6] == [0, 1, 2, 3, 4, 5], [x["n"] for x in s["laps"]]
+    assert [x["kind"] for x in s["laps"]][:6] == ["OUT", "", "", "", "", ""], [x["kind"] for x in s["laps"]]
+    assert [x["valid"] for x in s["laps"]][:6] == [False, True, False, True, True, True]   # lap 3: track limits
+    assert all(abs(x["time"] - 20.0) < 0.05 for x in s["laps"][1:6]), [x["time"] for x in s["laps"]]
+    assert abs(s["laps"][4]["ve_used"] - 2.0) < 0.1 and abs(s["L"] - LT) < 15, s["L"]
+    assert not {"Susp Pos", "Engine RPM", "TyresTempCentre"} & f.tables       # never sent: left out, not zeros
+    n = {t: len(f.channel(t)[0]) for t in ("Ground Speed", "Lap Dist", "Fuel Level", "GPS Latitude")}
+    assert len(set(n.values())) == 1 and len(f.gps_time()) == 5 * n["Lap Dist"], n
+    assert np.allclose(np.diff(f.gps_time()), 0.01, atol=1e-6)
+    tr = f.lap_trace(s["laps"][1], LT, [60.0, 0.0])
+    assert np.nanmax(np.abs(tr["throttle"] - tr["d"] / 10.0)[20:-20]) < 1.5
+    r = np.hypot(tr["x"], tr["y"])[20:-20]
+    assert np.nanmax(np.abs(r - 100.0)) < 1.5, (np.nanmin(r), np.nanmax(r))
+    f.close()
+
+    w = TF.TelemetryWriter(work, lambda: save, save, recover=False)
+    drive(w, 100.0, 140.0, player=True)       # the car on this PC: LMU writes its own file
+    assert not w.recording
+    drive(w, 100.0, 110.0)                    # too short to keep
+    w.close()
+    assert len(os.listdir(save)) == 1 and os.listdir(work) == []
+
+    w = TF.TelemetryWriter(work, lambda: os.path.join(tmp, "gone"), save, recover=False)
+    drive(w, 5000.0, 5060.0)                  # the app dies: what was written is saved the next time it starts
+    w._q.put(None)
+    w._th.join()
+    import gc
+    del w
+    gc.collect()
+    left = os.listdir(work)
+    assert any(x.endswith(".duckdb") for x in left), left
+    w = TF.TelemetryWriter(work, lambda: os.path.join(tmp, "gone"), save)
+    w.close()
+    assert len(os.listdir(save)) == 2 and os.listdir(work) == [], (os.listdir(save), os.listdir(work))
+    print("live telemetry recording ok")
+
+
 if __name__ == "__main__":
     check_geometry()
     if not lmu_files.available():
@@ -309,4 +394,5 @@ if __name__ == "__main__":
         rec_path = record_race(os.path.join(tmp, "sessions", "recorded"), wall0)
         check_recording(rec_path)
         check_library(tmp, lmu_dir)
+        check_live_recording(tmp)
     print("all analysis checks passed")

@@ -68,7 +68,8 @@ class Entry:
         out = []
         if self.lmu:
             folder = os.path.basename(os.path.dirname(self.lmu["path"]))
-            out.append({"imported": "imported", "kept": "kept"}.get(folder, "LMU"))
+            out.append("recorded live" if self.lmu.get("recorded_by") else
+                       {"imported": "imported", "kept": "kept"}.get(folder, "LMU"))
         if self.rec:
             out.append("tool")
         return " + ".join(out)
@@ -204,14 +205,20 @@ class Library:
             return None
         zero = t - (s.get("t_first") or 0.0)            # wall time at session ET 0
         best = None
+        names = {norm_track(s["track"]), norm_track(s.get("layout"))}    # the live data gives the layout's name
         for r in recs:
-            if r["path"] in used or norm_track(r["track"]) != norm_track(s["track"]):
+            if r["path"] in used or norm_track(r["track"]) not in names:
                 continue
             rz = (r.get("start_wall") or 0.0) - (r.get("t_first") or 0.0)
             diff = abs(rz - zero)
             if diff < 90 and (best is None or diff < best[0]):
                 best = (diff, r)
         return best[1] if best else None
+
+    def venue(self, layout):
+        """The place LMU's own files give for a layout, which is all the live data names."""
+        return next((s["track"] for s in self.summaries.values()
+                     if s.get("layout") and norm_track(s["layout"]) == norm_track(layout)), layout)
 
     def entry(self, eid) -> Optional[Entry]:
         return next((e for e in self.entries if e.id == eid), None)

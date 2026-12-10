@@ -38,6 +38,7 @@ from pitwall.analysis.analysis_ui import AnalysisWorkspace, channel_menu, distan
 from pitwall.live.excel_link import ExcelLink
 from pitwall.analysis.library import Library, norm_track
 from pitwall.game.recorder import SessionRecorder
+from pitwall.game.telemetry_file import TelemetryWriter
 from pitwall.plan.planner_ui import CarSetupTab, PlannerHub, RaceSetupTab, StintPlanTab
 from pitwall.live.live_ui import LiveMap, RaceControlTab, TimingTab, WeatherTab
 from pitwall.live.ring import Ring
@@ -115,6 +116,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rec = SessionRecorder(self.lib.dirs["recorded"])
         # never from or into the saved settings: a run started with recording off used to turn it off for good
         self.rec.enabled = bool(log_enabled)
+        # the engineered car's telemetry as a .duckdb in LMU's telemetry folder: never of a simulated race
+        self.tel_rec = None
+        if log_enabled and not headless and isinstance(source, sources.LmuSource):
+            self.tel_rec = TelemetryWriter(os.path.join(self.lib.root, "live"), lambda: self.lib.lmu_dir,
+                                           self.lib.dirs["imported"], self.lib.venue)
         self._t0 = time.time()
         self._ws_decided = False
         self._live_seen = 0.0
@@ -765,8 +771,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if snap is None:
             self.status.setText(f"{self.source.name}: {self.source.status}")
             self.ses_badge.hide()
+            if self.tel_rec is not None:
+                self.tel_rec.update(None)
             if self.tick % 30 == 0:
                 self._live_flag()
+                self._telemetry_saved()
             return
         self._live_seen = time.time()
         self.snap = snap
@@ -812,6 +821,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.rec.update(snap, me, own, events)
         else:
             self.rec.update(snap)
+        if self.tel_rec is not None:
+            self.tel_rec.update(snap, me, own)
         self.own = own
         if self.tick % 3 == 0:
             self._update_status(snap, me, own)
@@ -832,6 +843,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self._update_telemetry(me, own)
         if self.tick % 30 == 0:
             self._update_combo(snap)
+            self._telemetry_saved()
             self.excel.flush()
             self._refresh_events()
             self._live_flag()
@@ -915,6 +927,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ref_lbl.setText(f"Saved {os.path.basename(path)}" if path else "No clean lap to save yet")
         self.laps.load_reference(self.refdir, t, model, k)
 
+    def _telemetry_saved(self):
+        """What the telemetry recorder has to say, and its new files on the Sessions tab."""
+        if self.tel_rec is None:
+            return
+        while not self.tel_rec.messages.empty():
+            self.hub.message.emit(self.tel_rec.messages.get())
+        new = False
+        while not self.tel_rec.saved.empty():
+            self.tel_rec.saved.get()
+            new = True
+        if new:
+            self.an_ws.sessions.rescan()
+
     def _update_combo(self, snap):
         items = sorted(((c.klass, int(c.number) if c.number.isdigit() else 999, c.id,
                          f"{c.label} {c.team} ({c.klass}) {c.driver}") for c in snap.cars))
@@ -952,6 +977,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     txt.append(f"fuel {own.fuel:.1f} L" + (" est." if own.fuel_est else ""))
                 if own.ve:
                     txt.append(f"VE {own.ve:.0f} %")
+            if self.tel_rec is not None and self.tel_rec.recording:
+                txt.append("REC")
             if me.n_penalties:
                 txt.append(f"{me.n_penalties} PENALT{'Y' if me.n_penalties == 1 else 'IES'} TO SERVE")
             if own is not None and own.source != "telemetry":
@@ -1558,6 +1585,10 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             self.hub._autosave()
             self.rec.close()
+            if self.tel_rec is not None:
+                if self.watchdog is not None:
+                    self.watchdog.stop()             # waiting for the file to be saved is not a freeze
+                self.tel_rec.close()
             self.lib.close()
             if not self.headless:
                 if self.trackm.name and self.trackm.coverage() > 0.6:

@@ -118,6 +118,7 @@ class Own:
     compound_r: str = ""
     source: str = "telemetry"           # "telemetry" or "scoring"
     fuel_est: bool = False              # fuel worked out from virtual energy, not sent by the game
+    pos: Optional[tuple] = None         # world x, z
 
 
 @dataclass
@@ -244,12 +245,12 @@ def own_from_telem(t, player=True) -> Own:
             ch.pop(k, None)
         return Own(
             et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done
-            lap_start_et=t.mLapStartET,
+            lap_start_et=t.mLapStartET, pos=(t.mPos.x, t.mPos.z),
             speed=ch["speed"] / 3.6, ch=ch, fuel_cap=t.mFuelCapacity, ve=ch["ve"], soc=ch["soc"],
             tyre_t=[tuple(w.mTemperature[j] - 273.15 for j in range(3)) for w in W] if W[0].mTemperature[1] > 1 else [])
     return Own(
         et=t.mElapsedTime, lap_number=t.mLapNumber + 1,   # the game counts laps done
-            lap_start_et=t.mLapStartET,
+            lap_start_et=t.mLapStartET, pos=(t.mPos.x, t.mPos.z),
         speed=ch["speed"] / 3.6, ch=ch, fuel=t.mFuel, fuel_cap=t.mFuelCapacity,
         ve=ch["ve"], soc=ch["soc"],
         # remote cars arrive with tyre temperatures of 0 K and pressures of 0 (seen live)
