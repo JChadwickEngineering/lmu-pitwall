@@ -15,7 +15,7 @@ that. Recording carries on in the background whichever workspace is shown; the t
 ## Setup
 1. `pip install -r requirements.txt` (Python 3.10+, Windows)
 2. Start LMU and join the session (as engineer or driver).
-3. `python app.py`, or run `Virtual Pit Wall.exe` (built with `packaginguild_exe.ps1`).
+3. `python app.py`, or run `Virtual Pit Wall.exe` (built with `packaging\build_exe.ps1`).
 
 ## Folders
 - `app.py`: starts the app.
@@ -33,7 +33,7 @@ that. Recording carries on in the background whichever workspace is shown; the t
   `templates/LMU_Stint_Planner_Template.xlsx` (bundled inside the .exe).
 - `userdata/`: what the app writes and learns (see Files written). Not in git.
 - `tools/`: `oni_laptimes.py` (refresh the 104% lap times), `make_icon.py`, `capture.py`, `check_layout.py`.
-- `tests/`: `python tests	est_planner.py` and so on, from this folder.
+- `tests/`: `python tests\test_planner.py` and so on, from this folder.
 - `packaging/`: the PyInstaller spec and `build_exe.ps1`.
 
 Simulation, no game needed:
@@ -340,9 +340,12 @@ Excel
   - Health hiding drops these channels.
 - `mLapDist` is negative in the garage. `mLastLapTime` is -1 before the first lap.
 
+## Checked live as an engineer (online race, Watkins Glen)
+- LMU did not mark the engineered car as the player's, so it is picked in the Car box.
+- That car came through like any rival's: speed, pedals, steering, gear, rpm, g, brake bias and virtual energy were
+  real, while fuel (half a tank), tyres, brakes and the aid settings were placeholders.
+
 ## Still to check in an online session as engineer
-- Which telemetry the engineer client receives for the team car (run `tools/capture.py --car "<team>"`).
-- Whether `playerVehicleIdx` / `mIsPlayer` is set in the engineer slot.
 - The `mVirtualEnergy` scale. LMU's own files hold VE as percent (`.duckdb`) and as a fraction (results XML).
   The tool reads a value over 1 as percent and keeps that scale for the session, so a stint ending under 1 %
   is not mistaken for a fraction.
