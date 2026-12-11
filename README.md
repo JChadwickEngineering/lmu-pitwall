@@ -71,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1
 
 ## Limits
 
-LMU treats a car you are engineering like any rival's. In an online race at Watkins Glen, this is what came through:
+LMU treats a car you are engineering like any rival's. In LMU Online Events, this is what comes through via LMU's Telemetry:
 
 | Sent for another driver's car | Not sent |
 |---|---|
@@ -80,8 +80,7 @@ LMU treats a car you are engineering like any rival's. In an online race at Watk
 | Virtual energy | Brake temperatures |
 | Position and lap times | TC, ABS and engine map settings |
 
-Fuel for those cars is estimated as virtual energy times the plan's fuel ratio. At Watkins Glen it was within 0.8 L of
-five readings typed in during the race. The ratio has to be right, so check it after each stop.
+Fuel for those cars is estimated as virtual energy times the plan's fuel ratio. The ratio has to be right, so check it after each stop.
 
 LMU gives no forecast either, so the Weather tab only knows what has already happened. Cars reported off track are
 judged on position alone, so they won't always match the game's track limits calls.
